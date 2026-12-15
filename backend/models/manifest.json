@@ -1,0 +1,67 @@
+{
+  "schema_version": "2.5",
+  "processing": {
+    "restoration": "Bounded luminance recovery with paired ArcFace checks. No new weights.",
+    "occlusion": "OpenCV connected regions and aligned motion cues. No semantic model.",
+    "deployment": "Local noncommercial research only. Converted GHOST rights unverified."
+  },
+  "models": {
+    "yunet": {
+      "name": "OpenCV YuNet Face Detector",
+      "role": "face_detection",
+      "filename": "face_detection_yunet_2023mar.onnx",
+      "version": "2023mar",
+      "license": "MIT",
+      "commercial_use": "permitted",
+      "source_url": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+      "size_bytes": 232589,
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+    },
+    "mediapipe_face_landmarker": {
+      "name": "MediaPipe Face Landmarker",
+      "role": "facial_landmarks",
+      "filename": "face_landmarker.task",
+      "version": "float16/1",
+      "license": "Apache-2.0",
+      "commercial_use": "permitted",
+      "source_url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+      "size_bytes": 3758596,
+      "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+    },
+    "ghost_1_256": {
+      "name": "GHOST 1.0 Face Replacement Generator (256x256)",
+      "role": "face_replacement",
+      "filename": "ghost_1_256.onnx",
+      "version": "3.0.0-onnx",
+      "license": "GHOST upstream code Apache-2.0. Converted weight rights unconfirmed.",
+      "commercial_use": "unverified_converted_weights",
+      "source_url": "https://huggingface.co/facefusion/models-3.0.0/resolve/main/ghost_1_256.onnx",
+      "upstream_repo": "https://github.com/ai-forever/ghost",
+      "size_bytes": 514902950,
+      "sha256": "4eac28021ae80128e9262080cf0da850e3190e41862650c9e805f9a516b3e924"
+    },
+    "arcface_converter_ghost": {
+      "name": "GHOST ArcFace Identity Latent Converter",
+      "role": "identity_converter",
+      "filename": "arcface_converter_ghost.onnx",
+      "version": "3.0.0-onnx",
+      "license": "GHOST upstream code Apache-2.0. Converted weight rights unconfirmed.",
+      "commercial_use": "unverified_converted_weights",
+      "source_url": "https://huggingface.co/facefusion/models-3.0.0/resolve/main/arcface_converter_ghost.onnx",
+      "size_bytes": 20993559,
+      "sha256": "8ab5e21f9779a025e255e42bcaaea23c6d69a7143d2ae91b81d388ddc7212df1"
+    },
+    "arcface_w600k_r50": {
+      "name": "ArcFace WebFace600K ResNet-50 Identity Encoder",
+      "role": "identity_encoder",
+      "filename": "arcface_w600k_r50.onnx",
+      "version": "3.0.0-onnx",
+      "license": "InsightFace Non-Commercial Research Only",
+      "commercial_use": "restricted_non_commercial_research_only",
+      "source_url": "https://huggingface.co/facefusion/models-3.0.0/resolve/main/arcface_w600k_r50.onnx",
+      "upstream_repo": "https://github.com/deepinsight/insightface",
+      "size_bytes": 174388474,
+      "sha256": "f1f79dc3b0b79a69f94799af1fffebff09fbd78fd96a275fd8f0cbbea23270d1"
+    }
+  }
+}
