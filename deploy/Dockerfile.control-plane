@@ -1,0 +1,39 @@
+# Morphix AI — Slim Control-Plane Image (₹0 Free-Tier Staging, < 512 MB RAM)
+# Runs FastAPI control plane ONLY (anonymous sessions, health, abuse reports,
+# PostgreSQL 16 + Redis/Valkey rate limiter, fail-closed 503 on AI/media routes).
+# Zero OpenCV, PyAV, MediaPipe, ONNX Runtime, or pretrained model weights bundled.
+
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MORPHIX_DEPLOYMENT_PROFILE=public \
+    MORPHIX_STRICT_SESSIONS=true \
+    MORPHIX_PUBLIC_AI_ENABLED=false \
+    MORPHIX_WORKER_MODE=external \
+    MORPHIX_STORAGE=/tmp/morphix-storage
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 morphix \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin morphix \
+    && mkdir -p /tmp/morphix-storage /app/backend \
+    && chown -R morphix:morphix /tmp/morphix-storage /app
+
+WORKDIR /app/backend
+COPY backend/requirements-control-plane.txt ./
+RUN pip install --no-cache-dir -r requirements-control-plane.txt \
+    && rm -rf /usr/local/lib/python3.11/site-packages/pip* \
+              /usr/local/bin/pip*
+
+COPY --chown=morphix:morphix backend/app ./app
+
+USER 10001:10001
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import os, urllib.request; port=os.getenv('PORT','8000'); urllib.request.urlopen(f'http://127.0.0.1:{port}/api/v1/health', timeout=3)"
+
+CMD ["sh", "-c", "exec uvicorn app.control_plane:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --no-access-log"]

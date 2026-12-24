@@ -1,0 +1,13 @@
+# Morphix AI — Slim Control-Plane Dependencies (₹0 Free-Tier Hosting, AI Disabled)
+# Fits comfortably within 512 MB RAM (e.g., Render Free Web Service).
+# Excludes opencv, mediapipe, onnxruntime, av, numpy, matplotlib, and torch.
+fastapi==0.168.0
+uvicorn==0.56.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+cryptography==51.0.1
+starlette==1.10.0
+psycopg[binary]==3.2.6
+psycopg-pool==3.2.6
+redis==5.2.1
