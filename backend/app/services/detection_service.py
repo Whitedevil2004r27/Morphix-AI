@@ -36,9 +36,12 @@ logger = logging.getLogger("morphix")
 class DetectionRunner:
     """Single-worker bounded background runner for CPU face detection and tracking."""
 
-    def __init__(self, models_dir: Path = DEFAULT_MODELS_DIR):
+    def __init__(self, models_dir: Path = DEFAULT_MODELS_DIR, *, executor=None):
         self.models_dir = models_dir
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="morphix-detect")
+        self._owns_executor = executor is None
+        self._executor = executor or ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="morphix-detect"
+        )
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(5)
         self._detector = lru_cache(maxsize=1)(self._create_detector)
@@ -83,9 +86,11 @@ class DetectionRunner:
 
     def _thumb_dir(self, cfg, detection_id: str) -> Path:
         root = cfg.storage / "outputs" / "thumbnails"
+        if root.resolve() != root:
+            raise HTTPException(400, "Unsafe thumbnail directory")
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = root / str(UUID(str(detection_id)))
-        if root.resolve() != root or target.is_symlink() or target.resolve().parent != root:
+        if root.resolve() != root or target.is_symlink() or target.resolve() != target:
             raise HTTPException(400, "Unsafe thumbnail directory")
         return target
 
@@ -109,15 +114,14 @@ class DetectionRunner:
             "UPDATE detection_jobs SET state=?, frames_done=?, frames_total=?, updated_at=? WHERE id=?",
             (legacy, done, total, ts, detection_id),
         )
-        c.execute(
+        seq_row = c.execute(
             """INSERT INTO detection_events(detection_id, state, frames_done, frames_total, message, created_at)
-               VALUES(?,?,?,?,?,?)""",
+               VALUES(?,?,?,?,?,?) RETURNING sequence""",
             (detection_id, state, done, total, message, ts),
-        )
-
+        ).fetchone()
         c.execute(
-            "INSERT INTO detection_clocks SELECT last_insert_rowid(),source_time FROM detection_details WHERE detection_id=?",
-            (detection_id,),
+            "INSERT INTO detection_clocks SELECT ?,source_time FROM detection_details WHERE detection_id=?",
+            (seq_row[0], detection_id),
         )
 
     def _is_cancelled(self, cfg, detection_id: str, ev: threading.Event) -> bool:
@@ -156,6 +160,9 @@ class DetectionRunner:
         device=None,
     ) -> dict:
         with db(cfg, True) as c:
+            from .abuse_service import check_workspace_active_jobs
+
+            check_workspace_active_jobs(c, cfg, owner)
             video = record(c, owner, video_id, "video")
             stop = video["duration"] if end is None else end
             if not start < stop <= video["duration"] + 0.05:
@@ -487,7 +494,7 @@ class DetectionRunner:
                                     }
                                 ),
                                 round(frec.confidence, 4),
-                                1 if frec.uncertain else 0,
+                                bool(frec.uncertain),
                                 json.dumps(frec.flags),
                             ),
                         )
@@ -509,7 +516,6 @@ class DetectionRunner:
                 json.dumps(
                     {
                         "event": "detection_failed",
-                        "detection_id": did,
                         "exception": type(exc).__name__,
                     }
                 )
@@ -566,7 +572,14 @@ class DetectionRunner:
                 # If job never started (e.g., queued without active future), mark cancelled
                 with self._lock:
                     active_future = self._futures.get(detection_id)
-                if active_future is None and row["state"] == "queued":
+                if row["state"] == "queued" and (
+                    active_future is None or active_future.cancel()
+                ):
+                    if active_future is not None:
+                        with self._lock:
+                            self._cancel_events.pop(detection_id, None)
+                            self._futures.pop(detection_id, None)
+                        self._slots.release()
                     self._record_event(
                         c,
                         detection_id,
@@ -616,7 +629,7 @@ class DetectionRunner:
                 data["progress"] = 0.0
 
             track_rows = c.execute(
-                "SELECT * FROM face_tracks WHERE detection_id=? AND owner=? ORDER BY rowid",
+                "SELECT * FROM face_tracks WHERE detection_id=? AND owner=? ORDER BY created_at, track_id",
                 (detection_id, owner),
             ).fetchall()
             tracks = []
@@ -750,23 +763,29 @@ class DetectionRunner:
             if result["valid"] or face_index is None:
                 data = dict(media_id=media_id, **result, model_info=models, created_at=ts)
                 c.execute(
-                    "INSERT OR REPLACE INTO reference_choices VALUES(?,?,?)",
+                    """INSERT INTO reference_choices(media_id, face_index, analysis) VALUES(?,?,?)
+                       ON CONFLICT(media_id, face_index) DO UPDATE SET analysis=excluded.analysis""",
                     (media_id, selected, json.dumps(data)),
                 )
                 if result["valid"] and selected == -1:
                     c.execute(
-                        "INSERT OR REPLACE INTO reference_choices VALUES(?,?,?)",
+                        """INSERT INTO reference_choices(media_id, face_index, analysis) VALUES(?,?,?)
+                           ON CONFLICT(media_id, face_index) DO UPDATE SET analysis=excluded.analysis""",
                         (media_id, 0, json.dumps(data)),
                     )
             c.execute(
-                """INSERT OR REPLACE INTO reference_analyses(
+                """INSERT INTO reference_analyses(
                     media_id, owner, valid, face_count, primary_face, faces,
                     quality, issues, model_info, created_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    owner=excluded.owner, valid=excluded.valid, face_count=excluded.face_count,
+                    primary_face=excluded.primary_face, faces=excluded.faces, quality=excluded.quality,
+                    issues=excluded.issues, model_info=excluded.model_info, created_at=excluded.created_at""",
                 (
                     str(media_id),
                     owner,
-                    1 if result["valid"] else 0,
+                    bool(result["valid"]),
                     result["face_count"],
                     json.dumps(result["primary_face"]) if result["primary_face"] else None,
                     json.dumps(result["faces"]),
@@ -784,11 +803,15 @@ class DetectionRunner:
             "created_at": ts,
         }
 
-    def shutdown(self) -> None:
+    def request_stop(self) -> None:
         with self._lock:
             for ev in self._cancel_events.values():
                 ev.set()
-        self._executor.shutdown(wait=True, cancel_futures=True)
+
+    def shutdown(self) -> None:
+        self.request_stop()
+        if self._owns_executor:
+            self._executor.shutdown(wait=True, cancel_futures=True)
         if self._mesh:
             self._mesh.close()
         self._detector.cache_clear()
@@ -801,7 +824,7 @@ def cleanup_thumbnails(cfg, detection_ids: list[str]) -> None:
     for did in detection_ids:
         try:
             target = root / str(UUID(str(did)))
-            if not target.is_symlink() and target.resolve().parent == root:
+            if not target.is_symlink() and target.resolve() == target:
                 shutil.rmtree(target, ignore_errors=True)
         except ValueError:
             continue

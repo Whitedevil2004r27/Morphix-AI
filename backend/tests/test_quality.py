@@ -10,15 +10,96 @@ from app.engine.blender import (
     FaceBlender,
     TemporalStabilizer,
     _canonical_face_mask,
+    _feature_detail,
     _features,
     _guard_occlusions,
     _restore_detail,
 )
-from app.engine.swapper import AlignedFace
+from app.engine.quality import Quality
+from app.engine.swapper import GHOST_256_TEMPLATE, AlignedFace, SimSwap512
 
 EYE = np.array([[70, 104], [80, 97], [96, 97], [106, 104], [96, 111], [80, 111]], np.float32)
 MOUTH = np.array([[95, 185], [128, 170], [161, 185], [128, 200]], np.float32)
 AFFINE = np.eye(2, 3, dtype=np.float32)
+
+
+def test_occlusion_component_boundaries():
+    target = np.full((256, 256, 3), 160, np.uint8)
+    generated = target.copy()
+    # Same size, but only the first patch starts above row 62.
+    generated[61:77, 12:16] = 0
+    generated[62:78, 80:84] = 0
+    generated[140:170, 120:122] = 0
+    generated[140:150, 160:220] = 0
+    risk = _guard_occlusions(target, generated, np.zeros((256, 256), np.float32))
+    np.testing.assert_allclose(risk[[68, 155, 145], [13, 121, 190]], 1, rtol=0, atol=1e-6)
+    assert risk[68, 81] == risk[200, 200] == 0
+
+
+def test_native_512_detail_survives_proxy_and_inverse_warp():
+    # Alternating columns have constant 2x2 means. A resized proxy would be flat.
+    original = np.full((512, 512, 3), 128, np.uint8)
+    native = original.copy()
+    native[:, ::2] = 118
+    native[:, 1::2] = 138
+    aligned = SimSwap512().align_target(native, GHOST_256_TEMPLATE * 2 + 0.5)
+    assert np.array_equal(aligned.native_crop, native)
+    out = FaceBlender().composite(
+        original,
+        native,
+        aligned,
+        detail=0,
+        lighting_correction=False,
+        skin_tone_blending=0,
+        exclude_boxes=((300, 185, 60, 120),),
+    )
+    assert np.array_equal(out[220:270, 200:270], native[220:270, 200:270])
+    assert np.array_equal(out[210:260, 320:350], original[210:260, 320:350])
+
+
+def test_overlap_keeps_native_pixels_motion_and_occlusion_identical():
+    rng = np.random.default_rng(512)
+    blender = FaceBlender()
+    sync, overlap = TemporalStabilizer(), TemporalStabilizer()
+    quality = Quality.from_settings({})
+    kps = GHOST_256_TEMPLATE * 2 + 0.5
+    points = {"left_eye": (EYE / 256).tolist()}
+    for i in range(3):
+        frame = rng.integers(80, 180, (512, 512, 3), dtype=np.uint8)
+        if i == 1:
+            frame[140:280, 135:165] = 0
+        patch = cv2.GaussianBlur(frame, (7, 7), 2)
+        aligned = SimSwap512().align_target(frame, kps)
+        for state in (sync, overlap):
+            state.smooth_keypoints(
+                "face", kps, frame_index=i, confidence=0.95, motion_consistency=0.9
+            )
+        expressions = {"eyeBlinkRight": float(i == 1)}
+        args = dict(
+            track_id="face",
+            frame_index=i,
+            landmarks=points,
+            expressions=expressions,
+            exclude_boxes=((322, 180, 50, 95),),
+        )
+        prepared = blender.prepare_masks(
+            frame,
+            aligned,
+            None,
+            points,
+            expressions,
+            0.75,
+            True,
+            quality,
+            overlap,
+            "face",
+            None,
+        )
+        expected = blender.composite(frame, patch, aligned, stabilizer=sync, **args)
+        actual = blender.composite(
+            frame, patch, aligned, stabilizer=overlap, prepared=prepared, **args
+        )
+        assert np.array_equal(actual, expected)
 
 
 def test_adaptive_feather_and_outside():
@@ -58,6 +139,37 @@ def test_detail_and_protected_second_face():
     assert np.array_equal(out[70:210, 155:219], src[70:210, 155:219])
     assert np.array_equal(out[:25], src[:25])
     assert not np.array_equal(out[100:144, 100:144], src[100:144, 100:144])
+
+
+def test_generated_edges_are_bounded_and_respect_protection():
+    patch = np.full((64, 64, 3), 100, np.uint8)
+    patch[:, 32:] = 164
+    features = np.ones((64, 64), np.float32)
+    protect = np.zeros_like(features)
+    protect[:16] = 1
+    mask = features.copy()
+    mask[-16:] = 0
+    assert _feature_detail(patch, features, protect, mask, 0) is patch
+    out = _feature_detail(patch, features, protect, mask, 1)
+    assert np.array_equal(out[:16], patch[:16])
+    assert np.array_equal(out[-16:], patch[-16:])
+    assert np.array_equal(out[:, :20], patch[:, :20])
+    assert out[32, 31, 0] < 100 and out[32, 32, 0] > 164
+    assert cv2.absdiff(patch, out).max() <= 12
+
+
+def test_deferred_warp_matches_inline_and_owns_its_frame():
+    rng = np.random.default_rng(7)
+    frame = rng.integers(80, 165, (256, 256, 3), dtype=np.uint8)
+    face = cv2.GaussianBlur(frame, (5, 5), 1)
+    aligned = AlignedFace(frame.copy(), AFFINE, AFFINE, np.zeros((5, 2)))
+    blender = FaceBlender()
+    expected = blender.composite(frame, face, aligned)
+    owned = frame.copy()
+    finish = blender.composite(owned, face, aligned, in_place=True, defer_warp=True)
+    assert callable(finish) and np.array_equal(frame, owned)
+    assert np.array_equal(finish(), expected)
+    assert np.array_equal(owned, expected)
 
 
 def test_eye_closure_and_speech_protection():

@@ -3,28 +3,25 @@ import {
   Play,
   Pause,
   Maximize,
+  SlidersHorizontal,
   StepBack,
   StepForward,
   ZoomIn,
   ZoomOut,
   Volume2,
   VolumeX,
-  Film,
-  Layers,
   Minus,
   Plus,
   ScanFace,
   Orbit,
 } from "lucide-react";
+import { request } from "./src/api/client";
 import { useURL } from "./Studio";
 
-const time = (n) =>
-  Math.floor(n / 60)
-    .toString()
-    .padStart(2, "0") +
-  ":" +
-  (n % 60).toFixed(2).padStart(5, "0");
-
+function time(n){
+const ticks=Math.round((n||0)*100);
+return Math.floor(ticks/6000).toString().padStart(2,"0")+":"+((ticks%6000)/100).toFixed(2).padStart(5,"0");
+}
 function findNearestFrame(frames, timestamp) {
   if (!frames || !frames.length) return null;
   let lo = 0,
@@ -46,7 +43,7 @@ function findNearestFrame(frames, timestamp) {
   return Math.abs(best.timestamp - timestamp) <= 0.4 ? best : null;
 }
 
-function Strip({ file, url, duration }) {
+const Strip = React.memo(function Strip({ file, url, duration }) {
   const [frames, set] = useState([]),
     [audio, wave] = useState([]);
   useEffect(() => {
@@ -71,6 +68,11 @@ function Strip({ file, url, duration }) {
       let img = c.toDataURL("image/jpeg", 0.6);
       set((a) => [...a, img]);
       if (++i < 12) v.currentTime = ((i + 0.5) * duration) / 12;
+      else {
+        v.onseeked = null;
+        v.removeAttribute("src");
+        v.load();
+      }
     };
     v.src = url;
     if (file && file.size < 80000000 && duration < 600) {
@@ -91,6 +93,7 @@ function Strip({ file, url, duration }) {
       })().catch(() => {});
     }
     return () => {
+      v.onloadedmetadata = v.onseeked = null;
       stop = true;
       v.removeAttribute("src");
       v.load();
@@ -100,7 +103,7 @@ function Strip({ file, url, duration }) {
     <>
       <div className="frames">
         {frames.map((f, i) => (
-          <img key={i} src={f} />
+          <img key={i} alt="" src={f} />
         ))}
       </div>
       {audio.length > 0 && (
@@ -112,44 +115,202 @@ function Strip({ file, url, duration }) {
       )}
     </>
   );
-}
-
-export default function Player({ p, update, tab, tell }) {
+});
+// Aggregate to a fixed-width pair of paths. A long track never creates
+// thousands of positioned elements or reruns this loop on every player tick.
+const Segments = React.memo(function Segments({ segments, d, assigned }) {
+  const parts = [[], []];
+  for (const seg of segments || []) {
+    const left = Math.max(0, Math.floor((1200 * seg.start) / d));
+    const right = Math.min(
+      1200,
+      Math.max(left + 1, Math.ceil((1200 * seg.end) / d)),
+    );
+    const list = parts[Number(!!seg.uncertain)];
+    if (list.length && left <= list.at(-1)[1])
+      list.at(-1)[1] = Math.max(list.at(-1)[1], right);
+    else if (left < right) list.push([left, right]);
+  }
+  return (
+    <svg aria-hidden="true" viewBox="0 0 1200 20" preserveAspectRatio="none">
+      {parts.map((runs, i) => (
+        <path
+          key={i}
+          stroke={i ? "#ffb84d77" : assigned ? "#00d2eb55" : "#7c4dff66"}
+          strokeWidth="18"
+          d={runs.map(([x, y]) => "M" + x + " 10H" + y).join("")}
+        />
+      ))}
+    </svg>
+  );
+});
+const Markers = React.memo(function Markers({ p }) {
+  const d = p.duration;
+  if (!d) return null;
+  const cuts = new Set(),
+    uncertain = new Set(),
+    skipped = new Set();
+  const bin = (t) => Math.min(1199, Math.max(0, Math.floor((t / d) * 1200)));
+  for (const cut of p.sceneCuts || []) cuts.add(bin(cut.timestamp));
+  for (const frame of p.frames || [])
+    if (frame.faces.some((x) => x.uncertain))
+      uncertain.add(bin(frame.timestamp));
+  for (const [a, b] of p.generatedJob?.benchmark?.skipped_ranges || [])
+    for (let i = bin(a); i <= bin(b ?? p.end); i++) skipped.add(i);
+  if (!p.generatedJob && !cuts.size && !uncertain.size) return null;
+  return (
+    <svg
+      className="milestones"
+      role="img"
+      aria-label="White scene cuts, amber uncertainty, pink skipped intervals"
+      viewBox="0 0 1200 12"
+      preserveAspectRatio="none"
+    >
+      {p.generatedJob && (
+        <rect
+          x={bin(p.start)}
+          width={(1200 * (p.end - p.start)) / d}
+          height="3"
+          fill="#ac8aff"
+        />
+      )}
+      {[cuts, uncertain, skipped].map((set, i) => (
+        <path
+          key={i}
+          stroke={["white", "#ffbd53", "#fc729e"][i]}
+          strokeWidth={2}
+          d={[...set].map((x) => "M" + x + " " + i * 4 + "v4").join("")}
+        />
+      ))}
+    </svg>
+  );
+});
+export default function Player({ p, update, tell, locked, empty,playhead }) {
   let url = useURL(p.video),
     genUrl = useURL(p.generatedVideo),
     v = useRef(),
     gv = useRef(),
     box = useRef(),
     canvas = useRef(),
-    [mode, view] = useState("Original"),
+    [mode, setMode] = useState("Original"),
     [pos, seek] = useState(0),
     [playing, play] = useState(false),
     [zoom, scale] = useState(1),
     [width, size] = useState(1),
     [split, slide] = useState(50),
     [muted, mute] = useState(false),
-    [fps, rate] = useState(30),
     [showPoints, setPoints] = useState(true),
     [showOverlay, setOverlay] = useState(true);
   const d = p.duration || 0;
+  const resumeAt=playhead.current?.id===p.id?playhead.current.seconds:p.start;
+  function remember(seconds){playhead.current={id:p.id,seconds};seek(seconds);}
   const tracks = p.tracks || [];
   const frames = p.frames || [];
-  const sceneCuts = p.sceneCuts || [];
+  const [clock, index] = useState([]),
+    [speed, setSpeed] = useState(1),
+    [volume, setVolume] = useState(1),
+    [loop, repeat] = useState(false),
+    [waiting, buffer] = useState(false);
+  const redraw = useRef(null);
+  useEffect(() => {
+    index([]);
+    if (!p.serverVideoId) return;
+    const ctrl = new AbortController();
+    request("/media/" + encodeURIComponent(p.serverVideoId) + "?clock=true", {
+      signal: ctrl.signal,
+    })
+      .then(({ data }) => {
+        if (!ctrl.signal.aborted && Array.isArray(data)) index(data);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [p.serverVideoId]);
+  function view(next) {
+    if (next !== "Original" && (pos < p.start || pos > p.end))
+      jump(Math.max(p.start, Math.min(pos, p.end)));
+    if (next !== "Original") scale(1);
+    setMode(next);
+    if (genUrl && !p.reviewed) update({ reviewed: true });
+  }
+  function step(direction) {
+    if (!clock.length) return;
+    v.current?.pause();
+    gv.current?.pause();
+    let lo = 0,
+      hi = clock.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (clock[mid] <= pos + direction * 0.0001) lo = mid + 1;
+      else hi = mid;
+    }
+    const timestamp = clock[direction > 0 ? lo : lo - 1];
+    if (timestamp != null) jump(timestamp);
+  }
+  useEffect(() => {
+    for (const el of [v.current, gv.current])
+      if (el) {
+        el.playbackRate = speed;
+        el.volume = volume;
+      }
+    if (gv.current) {
+      syncGenerated(v.current?.currentTime ?? 0);
+      if (playing && !v.current?.paused) gv.current.play().catch(() => {});
+    }
+  }, [speed, volume, mode, url, genUrl]);
+  const keys = useRef(null);
+  keys.current = (e) => {
+    if (
+      !url ||
+      e.defaultPrevented ||
+      !e.target.closest(".editor") ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.target.closest(
+        "input,button,select,textarea,a,summary,dialog,[role=button],[contenteditable]",
+      ) ||
+      document.querySelector("dialog[open],:popover-open")
+    )
+      return;
+    const action = {
+      Space: toggle,
+      ArrowLeft: () => step(-1),
+      ArrowRight: () => step(1),
+      KeyM: () => mute((x) => !x),
+      KeyL: () => repeat((x) => !x),
+      KeyC: () =>
+        genUrl && view(mode === "Original" ? "Generated" : "Original"),
+    }[e.code];
+    if (action) {
+      e.preventDefault();
+      action();
+    }
+  };
+  useEffect(() => {
+    const listener = (e) => keys.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
   const genOffset = p.generatedStart || 0;
 
   useEffect(() => {
-    view("Original");
+    setMode("Original");
+    setOverlay(true);
     play(false);
     scale(1);
-    rate(p.video?.name === "Synthetic sample original.mp4" ? 24 : 30);
-    seek(0);
+    seek(resumeAt);
+    buffer(false);
   }, [url]);
 
   // Switch automatically to Side by side / Generated when a fresh generated video arrives
   useEffect(() => {
     if (genUrl) {
-      view((cur) => (cur === "Original" ? "Slider" : cur));
-    }
+      setMode("Slider");
+      scale(1);
+      const moment = v.current?.readyState ? v.current.currentTime : resumeAt;
+      jump(moment >= p.start && moment <= p.end ? moment : p.start);
+      setOverlay(false);
+    } else setMode("Original");
   }, [genUrl]);
 
   useEffect(() => {
@@ -158,11 +319,18 @@ export default function Player({ p, update, tab, tell }) {
     const follow = () => {
       if (!v.current || v.current.paused) return;
       tick();
-      frame = requestAnimationFrame(follow);
+      frame =
+        v.current.requestVideoFrameCallback?.(follow) ??
+        requestAnimationFrame(follow);
     };
     follow();
-    return () => cancelAnimationFrame(frame);
-  }, [playing, p.end, url, genUrl]);
+    const video = v.current;
+    return () => {
+      if (video?.cancelVideoFrameCallback)
+        video.cancelVideoFrameCallback(frame);
+      else cancelAnimationFrame(frame);
+    };
+  }, [playing, p.start, p.end, url, genUrl, loop, mode]);
 
   // Keep generated video synced to original video time
   function syncGenerated(t) {
@@ -171,7 +339,10 @@ export default function Player({ p, update, tab, tell }) {
     const target = Math.max(0, t - genOffset);
     if (Number.isFinite(el.duration) && el.duration > 0) {
       const clamped = Math.min(el.duration, target);
-      if (Math.abs(el.currentTime - clamped) > 0.08) {
+      if (
+        Math.abs(el.currentTime - clamped) >
+        (v.current?.paused ? 0.001 : Math.min(0.045, 0.8 / (p.sourceFps || 24)))
+      ) {
         el.currentTime = clamped;
       }
     }
@@ -184,9 +355,13 @@ export default function Player({ p, update, tab, tell }) {
     if (!cvs) return;
     const ctx = cvs.getContext("2d");
     const draw = () => {
+      if (!showOverlay || !frames.length || mode === "Generated") {
+        if (cvs.width) cvs.width = 0;
+        return;
+      }
       const rect = cvs.parentElement?.getBoundingClientRect();
       if (!rect || !rect.width || !rect.height) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const cw = Math.round(rect.width * dpr);
       const ch = Math.round(rect.height * dpr);
       if (cvs.width !== cw || cvs.height !== ch) {
@@ -295,9 +470,7 @@ export default function Player({ p, update, tab, tell }) {
     };
 
     draw();
-    const ro = new ResizeObserver(draw);
-    if (cvs.parentElement) ro.observe(cvs.parentElement);
-    return () => ro.disconnect();
+    redraw.current = draw;
   }, [
     pos,
     zoom,
@@ -311,12 +484,22 @@ export default function Player({ p, update, tab, tell }) {
     url,
     mode,
   ]);
+  useEffect(() => {
+    const cvs = canvas.current;
+    if (!cvs) return;
+    const ro = new ResizeObserver(() => redraw.current?.());
+    if (cvs.parentElement) ro.observe(cvs.parentElement);
+    return () => ro.disconnect();
+  }, [url]);
 
   function jump(n) {
     if (url && v.current) {
-      const target = Math.max(0, Math.min(d, n));
+      const target =
+        genUrl && mode !== "Original"
+          ? Math.max(p.start, Math.min(p.end, n))
+          : Math.max(0, Math.min(d, n));
       v.current.currentTime = target;
-      seek(target);
+      remember(target);
       syncGenerated(target);
     }
   }
@@ -328,10 +511,6 @@ export default function Player({ p, update, tab, tell }) {
     } else {
       if (pos >= p.end || pos < p.start) jump(p.start);
       v.current?.play().catch(() => tell("Playback unavailable"));
-      if (gv.current && genUrl) {
-        syncGenerated(v.current?.currentTime || pos);
-        gv.current.play().catch(() => {});
-      }
     }
   }
 
@@ -339,11 +518,16 @@ export default function Player({ p, update, tab, tell }) {
     if (!v.current) return;
     let t = v.current.currentTime;
     if (t >= p.end && !v.current.paused) {
+      if (loop) {
+        jump(p.start);
+        if (gv.current?.paused) gv.current.play().catch(() => {});
+        return;
+      }
       v.current.pause();
       gv.current?.pause();
       jump(p.end);
     } else {
-      seek(t);
+      remember(t);
       syncGenerated(t);
     }
   }
@@ -361,107 +545,164 @@ export default function Player({ p, update, tab, tell }) {
     );
   }
 
-  // Audio source selection: mute original when viewing Generated-only if generated has audio
-  const originalMuted = muted || (mode === "Generated" && Boolean(genUrl));
-  const generatedMuted = muted || mode !== "Generated";
-
+  // The source stays the only audio clock, even while switching views.
+  if (!p.video) return empty;
+  const gap = Math.min(0.001, d);
+  function trim(edge, value) {
+    const t =
+      edge === "start"
+        ? Math.max(0, Math.min(value, p.end - gap))
+        : Math.min(d, Math.max(value, p.start + gap));
+    v.current?.pause();
+    update({ [edge]: t });
+    if(v.current) { v.current.currentTime=t; remember(t); }
+  }
   return (
     <>
-      <div className="viewer" ref={box}>
-        <div className="segments">
-          {["Original", "Generated", "Side by side", "Slider"].map((t) => (
-            <button key={t} aria-pressed={mode === t} onClick={() => view(t)}>
-              {t}
-            </button>
-          ))}
+      <div
+        className="viewer"
+        ref={box}
+        tabIndex={0}
+        role="region"
+        aria-label="Video preview"
+      >
+        <div className="review-bar">
+          <small>
+            {genUrl
+              ? mode === "Original"
+                ? "Original"
+                : mode === "Generated"
+                  ? "Result"
+                  : "Original  /  Result"
+              : "Generate a preview to compare"}
+          </small>
+          <div
+            className="segments"
+            role="group"
+            aria-label="Comparison view"
+          >
+            {["Original", "Generated", "Side by side", "Slider"].map((t) => (
+              <button
+                key={t}
+                disabled={!genUrl && t !== "Original"}
+                title={
+                  !genUrl && t !== "Original"
+                    ? "Generate a preview to compare"
+                    : undefined
+                }
+                aria-pressed={mode === t}
+                onClick={() => {
+                  view(t);
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+          {genUrl && mode !== "Original" && (
+            <span className="disclosed">AI-generated</span>
+          )}
         </div>
         <div className={"screen " + (mode === "Side by side" ? "dual" : "")}>
           <div className="footage">
-            {url ? (
-              <>
-                <video
-                  ref={v}
-                  src={url}
-                  style={{
-                    transform: "scale(" + zoom + ")",
-                    opacity: mode === "Generated" && genUrl ? 0 : 1,
-                  }}
-                  muted={originalMuted}
-                  playsInline
-                  onLoadedMetadata={() => jump(p.start)}
-                  onTimeUpdate={tick}
-                  onPlay={() => {
-                    play(true);
-                    if (gv.current && genUrl) gv.current.play().catch(() => {});
-                  }}
-                  onPause={() => {
-                    play(false);
-                    gv.current?.pause();
-                  }}
-                  onError={() => tell("Could not play video")}
-                />
-                <canvas
-                  ref={canvas}
-                  className="overlay"
-                  aria-label="Face detection overlay"
-                />
-                {mode === "Side by side" && (
-                  <span className="view-pill">Original</span>
-                )}
-              </>
-            ) : (
-              <div>
-                <Film />
-                <h3>Original preview</h3>
-                <small>Add a video in Media inputs</small>
-              </div>
-            )}
+            <>
+              <video
+                ref={v}
+                src={url}
+                style={{
+                  transform: "scale(" + zoom + ")",
+                  opacity: mode === "Generated" && genUrl ? 0 : 1,
+                }}
+                muted={muted}
+                playsInline
+                onLoadedMetadata={() => jump(resumeAt)}
+                onTimeUpdate={() => {
+                  if (!playing) tick();
+                }}
+                onWaiting={() => {
+                  buffer(true);
+                  gv.current?.pause();
+                }}
+                onPlaying={() => {
+                  buffer(false);
+                  syncGenerated(v.current.currentTime);
+                  gv.current
+                    ?.play()
+                    .catch(() => tell("Generated playback unavailable"));
+                }}
+                onCanPlay={() => buffer(false)}
+                onEnded={() => {
+                  if (loop) {
+                    jump(p.start);
+                    v.current?.play().catch(() => {});
+                  }
+                }}
+                onPlay={() => {
+                  play(true);
+                }}
+                onPause={() => {
+                  play(false);
+                  gv.current?.pause();
+                  syncGenerated(v.current?.currentTime || 0);
+                }}
+                onError={() => tell("Could not play video")}
+              />
+              <canvas
+                ref={canvas}
+                className="overlay"
+                aria-label="Face detection overlay"
+              />
+              {genUrl && (mode === "Slider" || mode === "Side by side") && (
+                <span className="source-tag source-original" aria-hidden="true">
+                  Original
+                </span>
+              )}
+            </>
           </div>
 
-          {mode !== "Original" &&
-            (genUrl ? (
-              <div
-                className={
-                  "footage generated-pane " +
-                  (mode === "Slider" ? "slider-pane" : "")
+          {mode !== "Original" && genUrl && (
+            <div
+              className={
+                "footage generated-pane " +
+                (mode === "Slider" ? "slider-pane" : "")
+              }
+              style={
+                mode === "Slider"
+                  ? {
+                      clipPath: `inset(0 0 0 ${split}%)`,
+                    }
+                  : {}
+              }
+            >
+              <video
+                ref={gv}
+                src={genUrl}
+                disablePictureInPicture
+                muted
+                playsInline
+                onLoadedMetadata={() =>
+                  syncGenerated(v.current?.currentTime ?? pos)
                 }
-                style={
-                  mode === "Slider"
-                    ? {
-                        clipPath: `inset(0 0 0 ${split}%)`,
-                      }
-                    : {}
+                onError={() =>
+                  tell("Generated preview unavailable. Reload to retry.")
                 }
-              >
-                <video
-                  ref={gv}
-                  src={genUrl}
-                  style={{ transform: "scale(" + zoom + ")" }}
-                  muted={generatedMuted}
-                  playsInline
-                  onLoadedMetadata={() => syncGenerated(pos)}
-                />
-                {mode === "Side by side" && (
-                  <span className="view-pill ai-pill">Generated (AI)</span>
-                )}
-              </div>
-            ) : (
-              <div
-                className="placeholder"
-                style={
-                  mode === "Slider"
-                    ? { left: split + "%", borderLeft: "2px solid white" }
-                    : {}
-                }
-              >
-                <Layers />
-                Generated preview
-                <small>Run Generate Video to create an AI preview</small>
-              </div>
-            ))}
+              />
+              {(mode === "Slider" || mode === "Side by side") && (
+                <span className="source-tag source-result" aria-hidden="true">
+                  Result
+                </span>
+              )}
+            </div>
+          )}
 
           {mode === "Slider" && genUrl && (
-            <div className="split-line" style={{ left: split + "%" }} />
+            <div
+              className="split-line"
+              style={{ left: split + "%" }}
+              aria-hidden="true"
+            >
+              <span>‹ ›</span>
+            </div>
           )}
 
           {mode === "Slider" && (
@@ -469,47 +710,42 @@ export default function Player({ p, update, tab, tell }) {
               className="mask"
               type="range"
               aria-label="Preview divider"
+              min="0"
+              max="100"
+              aria-valuetext={
+                split + "% original, " + (100 - split) + "% result"
+              }
               value={split}
               onChange={(e) => slide(+e.target.value)}
             />
           )}
         </div>
+        {waiting && url && <small role="status">Buffering…</small>}
         <div className="transport row">
-          {control("Previous frame", StepBack, () => {
-            v.current?.pause();
-            gv.current?.pause();
-            jump(pos - 1 / fps);
-          })}
+          {control(
+            "Previous frame",
+            StepBack,
+            () => {
+              step(-1);
+            },
+            !clock.length,
+          )}
           {control(playing ? "Pause" : "Play", playing ? Pause : Play, toggle)}
-          {control("Next frame", StepForward, () => {
-            v.current?.pause();
-            gv.current?.pause();
-            jump(pos + 1 / fps);
-          })}
+          {control(
+            "Next frame",
+            StepForward,
+            () => {
+              step(1);
+            },
+            !clock.length,
+          )}
           <small>
             {time(pos)} / {time(d)}
           </small>
           {control(
-            showOverlay ? "Hide face overlay" : "Show face overlay",
-            ScanFace,
-            () => setOverlay((s) => !s),
-            !frames.length,
-            showOverlay && frames.length > 0,
-          )}
-          {control(
-            showPoints ? "Hide landmarks" : "Show landmarks",
-            Orbit,
-            () => setPoints((v) => !v),
-            !frames.length || !showOverlay,
-            showPoints && showOverlay,
-          )}
-          {control("Mute audio", muted ? VolumeX : Volume2, () => mute(!muted))}
-          {control("Zoom out", ZoomOut, () => scale(zoom - 0.25), zoom <= 1)}
-          {control(
-            "Zoom in",
-            ZoomIn,
-            () => scale(zoom + 0.25),
-            zoom >= 3 || !url,
+            muted ? "Unmute audio" : "Mute audio",
+            muted ? VolumeX : Volume2,
+            () => mute(!muted),
           )}
           {control(
             "Fullscreen",
@@ -522,11 +758,106 @@ export default function Player({ p, update, tab, tell }) {
                     .catch(() => tell("Fullscreen unavailable")),
             false,
           )}
+          <button
+            popoverTarget="playback-options"
+            aria-label="Playback options"
+            title="Playback options"
+          >
+            <SlidersHorizontal />
+          </button>
+          <div
+            className="play-options"
+            id="playback-options"
+            popover="auto"
+            role="group"
+            aria-label="Playback and tracking"
+          >
+            <strong>Playback</strong>
+            <select
+              aria-label="Playback speed"
+              value={speed}
+              onChange={(e) => setSpeed(+e.target.value)}
+            >
+              {[0.25, 0.5, 1, 1.5, 2].map((n) => (
+                <option key={n} value={n}>
+                  {n}×
+                </option>
+              ))}
+            </select>
+            <label>
+              Volume{" "}
+              <input
+                aria-label="Volume"
+                type="range"
+                min="0"
+                max="1"
+                step=".05"
+                value={volume}
+                onChange={(e) => {
+                  setVolume(+e.target.value);
+                  mute(false);
+                }}
+              />
+            </label>
+            <button aria-pressed={loop} onClick={() => repeat(!loop)}>
+              Loop trim
+            </button>
+
+            <div className="row">
+              {" "}
+              {control(
+                showOverlay ? "Hide face overlay" : "Show face overlay",
+                ScanFace,
+                () => setOverlay((s) => !s),
+                !frames.length || mode === "Generated",
+                showOverlay && frames.length > 0,
+              )}
+              {control(
+                showPoints ? "Hide landmarks" : "Show landmarks",
+                Orbit,
+                () => setPoints((v) => !v),
+                !frames.length || !showOverlay,
+                showPoints && showOverlay,
+              )}
+              {control(
+                "Zoom out",
+                ZoomOut,
+                () => scale(zoom - 0.25),
+                zoom <= 1,
+              )}
+              {control(
+                "Zoom in",
+                ZoomIn,
+                () => scale(zoom + 0.25),
+                zoom >= 3 || !url || mode !== "Original",
+              )}
+            </div>
+            <small>
+              Focus the preview for shortcuts. Space plays, arrows step, M
+              mutes, L loops and C compares.
+            </small>
+            <button popoverTarget="playback-options" popoverTargetAction="hide">
+              Done
+            </button>
+          </div>
+          <button
+            className="ab"
+            disabled={!genUrl}
+            title={
+              genUrl
+                ? "Switch between Original and Result (C)"
+                : "Generate a preview to compare"
+            }
+            onClick={() => view(mode === "Original" ? "Generated" : "Original")}
+          >
+            Toggle A/B
+          </button>
         </div>
       </div>
-      <div className={"timeline " + (tab === "Timeline" ? "shown" : "")}>
+      <div className="timeline">
         <div className="row">
           <b>Timeline</b>
+          <strong>{time(Math.max(0, p.end - p.start))} selected</strong>
           <small>
             {tracks.length > 0
               ? `${tracks.length} face track${tracks.length === 1 ? "" : "s"} detected`
@@ -549,18 +880,66 @@ export default function Player({ p, update, tab, tell }) {
         </div>
         <div className="scroll">
           <div className="track" style={{ width: width * 100 + "%" }}>
+            {d > 0 && (
+              <div className="trim-rail">
+                {["start", "end"].map((edge) => (
+                  <input
+                    key={edge}
+                    type="range"
+                    aria-label={"Trim " + edge}
+                    disabled={locked}
+                    className={"handle " + edge}
+                    min="0"
+                    max={d}
+                    step="any"
+                    value={p[edge]}
+                    aria-valuetext={time(p[edge])}
+                    onKeyDown={(e) => {
+                      const delta = {
+                        ArrowLeft: -0.01,
+                        ArrowDown: -0.01,
+                        ArrowRight: 0.01,
+                        ArrowUp: 0.01,
+                        PageUp: 1,
+                        PageDown: -1,
+                      }[e.key];
+                      if (delta) {
+                        e.preventDefault();
+                        trim(edge, p[edge] + delta);
+                      }
+                    }}
+                    onChange={(e) => trim(edge, +e.target.value)}
+                  />
+                ))}
+              </div>
+            )}
             <Strip file={p.video} url={url} duration={d} />
             {tracks.length > 0 ? (
               tracks.map((t) => {
                 const isActive = t.track_id === p.activeTrackId;
-                const assigned = Boolean(p.refsByTrack?.[t.track_id]);
+                const assigned = Boolean(
+                  p.refsByTrack?.[t.track_id] && (p.multiple || isActive),
+                );
                 return (
                   <div
                     className={
                       "lane detected" + (isActive ? " active-lane" : "")
                     }
                     key={t.track_id}
-                    onClick={() => update({ activeTrackId: t.track_id })}
+                    role="button"
+                    aria-pressed={isActive}
+                    aria-disabled={locked}
+                    tabIndex={locked ? -1 : 0}
+                    onKeyDown={(e) => {
+                      if (["Enter", " "].includes(e.key)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.click();
+                      }
+                    }}
+                    onClick={() =>
+                      !locked && update({ activeTrackId: t.track_id })
+                    }
                     title={`${t.label} (${t.track_id}) · ${Math.round(t.confidence * 100)}% conf`}
                   >
                     <span className="lane-label">
@@ -569,31 +948,13 @@ export default function Player({ p, update, tab, tell }) {
                       {assigned ? " · Assigned" : ""}
                       {t.uncertainty_score > 0.28 ? " · Uncertain" : ""}
                     </span>
-                    {d > 0 &&
-                      (t.segments || []).map((seg, si) => {
-                        const left = Math.max(
-                          0,
-                          Math.min(100, (seg.start / d) * 100),
-                        );
-                        const right = Math.max(
-                          left + 0.6,
-                          Math.min(100, (seg.end / d) * 100),
-                        );
-                        return (
-                          <span
-                            key={si}
-                            className={
-                              "seg" +
-                              (seg.uncertain ? " uncertain" : "") +
-                              (assigned ? " assigned" : "")
-                            }
-                            style={{
-                              left: left + "%",
-                              width: right - left + "%",
-                            }}
-                          />
-                        );
-                      })}
+                    {d > 0 && (
+                      <Segments
+                        segments={t.segments}
+                        d={d}
+                        assigned={assigned}
+                      />
+                    )}
                   </div>
                 );
               })
@@ -604,15 +965,7 @@ export default function Player({ p, update, tab, tell }) {
                   : "Face tracks will appear here after video analysis"}
               </div>
             )}
-            {d > 0 &&
-              sceneCuts.map((cut, ci) => (
-                <div
-                  key={ci}
-                  className="cut-mark"
-                  style={{ left: (cut.timestamp / d) * 100 + "%" }}
-                  title={`Scene cut at ${time(cut.timestamp)}`}
-                />
-              ))}
+            <Markers p={p} />
             {d > 0 && (
               <>
                 <div
@@ -642,32 +995,32 @@ export default function Player({ p, update, tab, tell }) {
         </div>
         <div className="row trim">
           <button
-            disabled={!url || pos >= p.end}
-            onClick={() => update({ start: pos })}
+            disabled={locked || !url || pos >= p.end}
+            onClick={() => trim("start", pos)}
           >
             In {time(p.start)}
           </button>
           <button
-            disabled={!url || pos <= p.start}
-            onClick={() => update({ end: pos })}
+            disabled={locked || !url || pos <= p.start}
+            onClick={() => trim("end", pos)}
           >
             Out {time(p.end)}
           </button>
-          <button disabled={!url} onClick={() => update({ start: 0, end: d })}>
+          <button
+            disabled={locked || !url}
+            onClick={() => update({ start: 0, end: d })}
+          >
             Reset
           </button>
-          <select
-            title="Frame stepping rate"
-            aria-label="Frame stepping rate"
-            value={fps}
-            onChange={(e) => rate(+e.target.value)}
-          >
-            {[24, 25, 30, 50, 60].map((n) => (
-              <option key={n} value={n}>
-                {n} fps
-              </option>
-            ))}
-          </select>
+          <small className="clock-pill">
+            {clock.length ? "Source PTS" : "Analyze to enable frame steps"}
+          </small>
+          {!!tracks.length && (
+            <small className="legend">
+              Cuts · <span>Uncertain</span> ·{" "}
+              <em>Skipped {p.generatedJob?.skipped_frames ?? "—"}</em>
+            </small>
+          )}
         </div>
       </div>
     </>

@@ -11,6 +11,16 @@ from fastapi import HTTPException
 from PIL import Image
 
 from ..database import db, now, uid
+from ..repositories import MediaRepository
+from .abuse_service import check_workspace_media_quota
+
+
+def output_path(cfg, jid):
+    root = cfg.storage / "outputs"
+    target = root / f"{UUID(str(jid))}.mp4"
+    if root.resolve() != root or target.is_symlink() or target.resolve() != target:
+        raise HTTPException(400, "Unsafe output path")
+    return target
 
 
 def path_for(cfg, mid, kind):
@@ -21,7 +31,7 @@ def path_for(cfg, mid, kind):
     return target
 
 
-def inspect_file(path, kind):
+def inspect_file(path, kind, max_duration=7200):
     try:
         if kind == "reference":
             with Image.open(path, formats=["JPEG", "PNG", "WEBP"]) as image:
@@ -74,10 +84,15 @@ def inspect_file(path, kind):
                 if (
                     not all(math.isfinite(v) and v > 0 for v in (duration, fps))
                     or not 0 < video.width * video.height <= 33554432
+                    or duration * fps > 120000
+                    or fps > 240
+                    or duration > max_duration
                 ):
                     raise ValueError()
                 video.thread_count = 2
                 frame = next(container.decode(video))
+                if frame.width * frame.height > 33554432:
+                    raise ValueError()
                 return (
                     mime,
                     frame.width,
@@ -96,19 +111,35 @@ def record(c, owner, mid, kind=None):
     ).fetchone()
     if not row or kind and row["kind"] != kind:
         raise HTTPException(404, "Media not found for this workspace and type")
+    if not c.execute(
+        "SELECT 1 FROM consent_records WHERE media_id=? AND owner=? AND accepted=TRUE",
+        (str(mid), owner),
+    ).fetchone():
+        raise HTTPException(403, "Media permission unavailable.")
     item = dict(row)
     item.pop("owner")
     item["has_audio"] = bool(item["has_audio"])
     return item
 
 
-def commit_upload(cfg, owner, kind, tmp):
-    mime, w, h, duration, fps, audio = inspect_file(tmp, kind)
+def commit_upload(cfg, owner, kind, tmp, expected_type=None):
+    mime, w, h, duration, fps, audio = inspect_file(
+        tmp, kind, max_duration=cfg.max_video_duration_seconds
+    )
+    if expected_type and mime != expected_type:
+        raise HTTPException(415, "File extension does not match the media content.")
     mid = uid()
     target = path_for(cfg, mid, kind)
-    expiry = (datetime.now(UTC) + timedelta(hours=cfg.retention_hours)).isoformat()
+    with db(cfg) as c:
+        pref = c.execute(
+            "SELECT hours FROM workspace_retention WHERE owner=?", (owner,)
+        ).fetchone()
+    hours = min(cfg.retention_hours, pref[0]) if pref else cfg.retention_hours
+    expiry = (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+    file_size = tmp.stat().st_size
     try:
         with db(cfg, True) as c:
+            check_workspace_media_quota(c, cfg, owner, file_size)
             c.execute(
                 "INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -116,7 +147,7 @@ def commit_upload(cfg, owner, kind, tmp):
                     owner,
                     kind,
                     mime,
-                    tmp.stat().st_size,
+                    file_size,
                     w,
                     h,
                     duration,
@@ -129,7 +160,7 @@ def commit_upload(cfg, owner, kind, tmp):
             if kind == "reference":
                 c.execute("INSERT INTO reference_photographs VALUES(?,?)", (mid, now()))
             c.execute(
-                "INSERT INTO consent_records VALUES(?,?,?,NULL,1,?)",
+                "INSERT INTO consent_records VALUES(?,?,?,NULL,TRUE,?)",
                 (uid(), owner, mid, now()),
             )
             os.replace(tmp, target)
@@ -140,6 +171,8 @@ def commit_upload(cfg, owner, kind, tmp):
 
 
 def detach(c, mid):
+    # An older render can reference a portrait no longer assigned in its project.
+    MediaRepository.delete_jobs_referencing_media(c, mid)
     affected = [
         r[0]
         for r in c.execute(
@@ -148,13 +181,15 @@ def detach(c, mid):
         )
     ]
     for pid in affected:
+        # Drop derivatives as well as permission when an input is removed.
+        c.execute("DELETE FROM generation_jobs WHERE project_id=?", (pid,))
         c.execute("DELETE FROM consent_records WHERE project_id=?", (pid,))
         c.execute("UPDATE projects SET updated_at=? WHERE id=?", (now(), pid))
     c.execute(
         "DELETE FROM face_assignments WHERE project_id IN (SELECT id FROM projects WHERE video_id=?)",
         (mid,),
     )
-    c.execute("UPDATE projects SET video_id=NULL,start=0,end=NULL WHERE video_id=?", (mid,))
+    c.execute('UPDATE projects SET video_id=NULL,start=0,"end"=NULL WHERE video_id=?', (mid,))
     c.execute("DELETE FROM media WHERE id=?", (mid,))
 
 
@@ -190,12 +225,23 @@ def sweep(cfg):
                 except (ValueError, FileNotFoundError):
                     continue
         thumb_root = cfg.storage / "outputs" / "thumbnails"
-        if thumb_root.is_dir() and not thumb_root.is_symlink() and thumb_root.resolve() == thumb_root:
+        if (
+            thumb_root.is_dir()
+            and not thumb_root.is_symlink()
+            and thumb_root.resolve() == thumb_root
+        ):
             for d in thumb_root.iterdir():
                 try:
-                    if d.is_symlink() or not d.is_dir() or str(UUID(d.name)) != d.name:
+                    if (
+                        d.is_symlink()
+                        or d.resolve() != d
+                        or not d.is_dir()
+                        or str(UUID(d.name)) != d.name
+                    ):
                         continue
-                    if not c.execute("SELECT 1 FROM detection_jobs WHERE id=?", (d.name,)).fetchone():
+                    if not c.execute(
+                        "SELECT 1 FROM detection_jobs WHERE id=?", (d.name,)
+                    ).fetchone():
                         shutil.rmtree(d, ignore_errors=True)
                 except (ValueError, FileNotFoundError):
                     continue
@@ -211,8 +257,18 @@ def sweep(cfg):
                         continue
                     expired = f.stat().st_mtime < cutoff
                     exists = c.execute(
-                        "SELECT 1 FROM generation_jobs WHERE id=?", (stem,)
+                        "SELECT 1 FROM generation_jobs WHERE id=? UNION ALL SELECT 1 FROM exports WHERE id=? AND expires_at>?",
+                        (stem, stem, now()),
                     ).fetchone()
+                    if f.stem.endswith(".part"):
+                        active = c.execute(
+                            """SELECT 1 FROM generation_jobs WHERE id=? AND state NOT IN ('failed','cancelled','completed')
+                            UNION ALL SELECT 1 FROM exports WHERE id=? AND state NOT IN ('failed','cancelled','completed','expired','missing','corrupt')""",
+                            (stem, stem),
+                        ).fetchone()
+                        if not active:
+                            paths.append(f)
+                        continue
                     if expired or not exists:
                         paths.append(f)
                 except (ValueError, FileNotFoundError):

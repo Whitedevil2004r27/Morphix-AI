@@ -520,8 +520,19 @@ def validate_reference_portrait(
     face_index: int | None = None,
 ) -> dict:
     """Validate a reference photograph for face replacement suitability."""
+    return validate_portrait_faces(
+        image_bgr, detector.detect(image_bgr), landmarker, face_index
+    )
+
+
+def validate_portrait_faces(
+    image_bgr: np.ndarray,
+    faces: list[DetectedFace],
+    landmarker: MediaPipeLandmarker,
+    face_index: int | None,
+) -> dict:
+    """Sort detections in selection order and validate the chosen portrait."""
     img_h, img_w = image_bgr.shape[:2]
-    faces = detector.detect(image_bgr)
     issues: list[dict[str, str]] = []
 
     if not faces:

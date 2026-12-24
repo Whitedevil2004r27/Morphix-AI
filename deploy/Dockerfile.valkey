@@ -1,0 +1,8 @@
+# Morphix AI Staging Valkey 8 — Hardened Alpine Image (Phase 3.5)
+# - Pins official valkey/valkey:8-alpine@sha256 base
+# - Applies latest Alpine security patches (busybox CVE-2026-124747 remediation)
+
+FROM valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+USER root
+RUN apk upgrade --no-cache
+USER 999

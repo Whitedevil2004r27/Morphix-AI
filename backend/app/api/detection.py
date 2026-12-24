@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from ..database import db
+from ..database import db, now
 from ..schemas.contracts import Cancel, Detection, ReferenceValidation
+from ..services.abuse_service import enforce_rate_limit, require_ai_enabled
 from ..utils.access import consent, workspace
 
 router = APIRouter(tags=["Detection"], dependencies=[Depends(workspace)])
@@ -15,9 +16,12 @@ router = APIRouter(tags=["Detection"], dependencies=[Depends(workspace)])
 def create_detection(body: Detection, request: Request, owner: str = Depends(workspace)):
     """Start a real background face detection and tracking job for an uploaded video."""
     consent(body.consent)
+    cfg = request.app.state.cfg
+    require_ai_enabled(cfg)
+    enforce_rate_limit(request, "jobs", cfg.rate_limit_jobs_per_min, principal=owner)
     runner = request.app.state.detection_runner
     return runner.submit(
-        request.app.state.cfg,
+        cfg,
         owner,
         str(body.video_id),
         sample_fps=body.sample_fps,
@@ -36,10 +40,13 @@ async def validate_reference(
 ):
     """Validate an uploaded reference portrait for face count, pose, sharpness, and landmarks."""
     consent(body.consent)
+    cfg = request.app.state.cfg
+    require_ai_enabled(cfg)
+    enforce_rate_limit(request, "jobs", cfg.rate_limit_jobs_per_min, principal=owner)
     runner = request.app.state.detection_runner
     return await run_in_threadpool(
         runner.validate_reference,
-        request.app.state.cfg,
+        cfg,
         owner,
         str(body.media_id),
         body.face_index,
@@ -104,8 +111,8 @@ def get_track_thumbnail(
     with db(cfg) as c:
         row = c.execute(
             """SELECT f.thumbnail_rel FROM face_tracks f JOIN detection_jobs d ON f.detection_id=d.id
-               JOIN media m ON d.video_id=m.id WHERE f.detection_id=? AND f.track_id=? AND f.owner=? AND m.expires_at>strftime('%Y-%m-%dT%H:%M:%f','now')""",
-            (str(id), track_id, owner),
+               JOIN media m ON d.video_id=m.id JOIN consent_records r ON r.media_id=m.id AND r.owner=f.owner AND r.accepted=TRUE WHERE f.detection_id=? AND f.track_id=? AND f.owner=? AND m.expires_at>?""",
+            (str(id), track_id, owner, now()),
         ).fetchone()
     if not row or not row["thumbnail_rel"]:
         raise HTTPException(404, "Face track thumbnail not found")

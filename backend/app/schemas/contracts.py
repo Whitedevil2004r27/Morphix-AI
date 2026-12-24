@@ -30,6 +30,7 @@ class Transform(Input):
     lighting_correction: StrictBool = True
     face_restoration: StrictBool = True
     flicker_reduction: StrictBool = True
+    replacement_model: Literal["ghost_1_256", "simswap_unofficial_512"] = "ghost_1_256"
     quality_preset: Literal["fast", "balanced", "high"] = "balanced"
     restoration_strength: Level = 0.45
     occlusion_protection: Literal["standard", "enhanced"] = "enhanced"
@@ -38,14 +39,19 @@ class Transform(Input):
     def serialize_settings(self, handler):
         # Keep the original v1 response shape for clients that omit these options.
         data = handler(self)
-        for key in ("quality_preset", "restoration_strength", "occlusion_protection"):
+        for key in (
+            "replacement_model",
+            "quality_preset",
+            "restoration_strength",
+            "occlusion_protection",
+        ):
             if key not in self.model_fields_set:
                 data.pop(key, None)
         return data
 
 
 class Output(Input):
-    resolution: Literal["Original", "720p", "1080p", "4K"] = "Original"
+    resolution: Literal["Original", "480p", "720p", "1080p", "4K"] = "Original"
     frame_rate: Literal["Original", "24 fps", "25 fps", "30 fps", "60 fps"] = "Original"
     format: Literal["MP4", "WebM", "MOV"] = "MP4"
     quality: Literal["High", "Standard", "Maximum"] = "High"
@@ -136,10 +142,17 @@ class JobRequest(Input):
     )
 
 
+class ExportOutput(Output):
+    resolution: Literal["Original", "480p", "720p", "1080p"] = "Original"
+    format: Literal["MP4"] = "MP4"
+    frame_rate: Literal["Original"] = "Original"
+    aspect_ratio: Literal["Original"] = "Original"
+
+
 class ExportRequest(Input):
     job_id: UUID
     consent: StrictBool
-    output: Output = Field(default_factory=Output)
+    output: ExportOutput = Field(default_factory=ExportOutput)
 
 
 class Cancel(Input):

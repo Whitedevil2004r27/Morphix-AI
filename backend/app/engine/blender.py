@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol
 
 import cv2
@@ -116,11 +118,11 @@ class TemporalStabilizer:
         state.contour = points.copy()
         return points
 
-    def foreground_mask(self, tid, target, mask):
+    def foreground_mask(self, tid, target, mask, gray=None):
         state = self._states.get(tid)
         if state is None:
-            return foreground(target, None, mask)
-        risk = foreground(target, state.clear_crop, mask)
+            return foreground(target, None, mask, gray)
+        risk = foreground(target, state.clear_crop, mask, gray)
         # Retain the last unobstructed pixels under an entering object.
         if state.clear_crop is None:
             state.clear_crop = target.copy()
@@ -244,10 +246,11 @@ def _features(landmarks, shape, affine, expressions):
     )
 
 
-def _guard_occlusions(target, generated, features):
+def _guard_occlusions(target, generated, features, gray=None):
     # Conservative image cues only. Local contrast and strong color disagreement
     # catch dark strands, rims and non-skin objects. Skin-colored hands can be missed.
-    gray = cv2.cvtColor(target, cv2.COLOR_BGR2GRAY)
+    if gray is None:
+        gray = cv2.cvtColor(target, cv2.COLOR_BGR2GRAY)
     diff = cv2.absdiff(target, generated)
     luma = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
     dark = cv2.subtract(cv2.blur(gray, (15, 15)), gray)
@@ -258,17 +261,16 @@ def _guard_occlusions(target, generated, features):
         | ((gray < 36) & (luma > 48))
         | ((dark > 44) & (luma > 56) & (features < 0.15))
     ).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate)
-    accept = np.zeros(count, np.float32)
-    for idx in range(1, count):
-        x, y, w, h, area = stats[idx]
-        if (
-            area >= 650
-            or h >= 42
-            or (w >= 60 and h >= 10)
-            or (area >= 55 and (h > 29 and h > 2 * w or y < 62 and h >= 16))
-        ):
-            accept[idx] = 1
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(candidate)
+    # Evaluate all components in one pass, including highly textured frames.
+    _, y, w, h, area = stats.T
+    accept = (
+        (area >= 650)
+        | (h >= 42)
+        | ((w >= 60) & (h >= 10))
+        | ((area >= 55) & (((h > 29) & (h > 2 * w)) | ((y < 62) & (h >= 16))))
+    ).astype(np.float32)
+    accept[0] = 0  # Background
     # Dense opaque patches can also darken the generated image. In that case
     # disagreement alone misses the interior. Reject thin brows and lashes.
     opaque = cv2.morphologyEx(
@@ -276,6 +278,13 @@ def _guard_occlusions(target, generated, features):
     )
     risk = cv2.dilate(np.maximum(accept[labels], opaque), np.ones((3, 3), np.uint8))
     return np.maximum(risk, cv2.GaussianBlur(risk, (11, 11), 2))
+
+
+_RAMP_256 = np.arange(256, dtype=np.float32)[:, None]
+_DETAIL_LOOKUP_511 = np.arange(-255, 256, dtype=np.float32)
+_DETAIL_WEIGHT_511 = _DETAIL_LOOKUP_511 * np.clip(
+    (26.0 - np.abs(_DETAIL_LOOKUP_511)) / 17.0, 0.0, 1.0
+)
 
 
 def _match_color_and_lighting(
@@ -315,9 +324,8 @@ def _match_color_and_lighting(
 
     weights = np.array([0.72 if lighting_correction else 0, skin_w, skin_w])
     gain = np.clip(np.maximum(tgt_std, 4) / np.maximum(swp_std, 4), 0.82, 1.2)
-    ramp = np.arange(256)[:, None]
     offset = np.clip(tgt_mean - swp_mean, -20, 20)
-    lut = ramp + weights * ((ramp - swp_mean) * (gain - 1) + offset)
+    lut = _RAMP_256 + weights * ((_RAMP_256 - swp_mean) * (gain - 1) + offset)
     lab = cv2.LUT(swp_lab, np.clip(np.rint(lut), 0, 255).astype(np.uint8).reshape(256, 1, 3))
     if lighting_correction and local_light_weight > 0:
         # Match the broad light field without copying nose or eye geometry.
@@ -340,11 +348,9 @@ def _restore_detail(original, warped, amount):
     if amount <= 0:
         return warped
     gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
-    band = cv2.subtract(gray, cv2.GaussianBlur(gray, (5, 5), 1.15), dtype=cv2.CV_16S)
+    band = cv2.addWeighted(gray, 1, cv2.GaussianBlur(gray, (5, 5), 1.15), -1, 128)
     # Suppress strong edges that could introduce a second set of facial features.
-    lookup = np.arange(-255, 256, dtype=np.float32)
-    gain = amount * np.clip((26 - np.abs(lookup)) / 17, 0, 1)
-    detail = np.rint(lookup * gain).astype(np.int16)[band + 255]
+    detail = cv2.LUT(band, np.rint(amount * _DETAIL_WEIGHT_511[127:383]).astype(np.int16))
     return cv2.add(warped, cv2.merge([detail] * 3), dtype=cv2.CV_8U)
 
 
@@ -352,7 +358,54 @@ DEFAULT_QUALITY = Quality.from_settings({})
 
 
 class FaceBlender:
-    """Inverse-aligns and blends a replaced 256x256 face into the original full-res frame."""
+    """Blend native 256 or 512 pixel faces with shared 256 pixel protection masks."""
+
+    @staticmethod
+    def prepare_masks(
+        frame_bgr,
+        aligned,
+        oval_points_full,
+        landmarks,
+        expressions,
+        edge_blending,
+        flicker_reduction,
+        quality,
+        stabilizer,
+        track_id,
+        timings,
+    ):
+        """Compute target-only masks once, independently of generator output."""
+        start = time.perf_counter()
+        oval_256 = None
+        if oval_points_full is not None and len(oval_points_full) >= 12:
+            ones = np.ones((len(oval_points_full), 1), dtype=np.float32)
+            homog = np.hstack([oval_points_full.astype(np.float32), ones])
+            oval_256 = homog @ aligned.affine_matrix.T
+
+        if stabilizer and flicker_reduction:
+            oval_256 = stabilizer.smooth_contour(track_id, oval_256)
+        features, protect = _features(
+            landmarks, frame_bgr.shape, aligned.affine_matrix, expressions or {}
+        )
+        mask_256 = _canonical_face_mask(
+            256, edge_blending=edge_blending, oval_points_256=oval_256
+        )
+        seg_start = time.perf_counter()
+        gray = cv2.cvtColor(aligned.crop_bgr, cv2.COLOR_BGR2GRAY)
+        extra = None
+        if quality.enhanced:
+            extra = (
+                stabilizer.foreground_mask(track_id, aligned.crop_bgr, mask_256, gray)
+                if stabilizer
+                else foreground(aligned.crop_bgr, None, mask_256, gray)
+            )
+
+        if timings is not None:
+            timings["mask_ms"] += (seg_start - start) * 1000
+            timings["occlusion_ms"] = (
+                timings.get("occlusion_ms", 0) + (time.perf_counter() - seg_start) * 1000
+            )
+        return features, protect, mask_256, gray, extra
 
     def composite(
         self,
@@ -377,32 +430,37 @@ class FaceBlender:
         stabilizer: TemporalStabilizer | None = None,
         track_id: str | None = None,
         frame_index: int = 0,
-    ) -> np.ndarray:
+        in_place: bool = False,
+        defer_warp: bool = False,
+        prepared: tuple | None = None,
+    ) -> np.ndarray | Callable[[], np.ndarray]:
         started = time.perf_counter()
         img_h, img_w = frame_bgr.shape[:2]
+        native = None
+        if swapped_256_bgr.shape[:2] == (512, 512):
+            native = swapped_256_bgr
+            swapped_256_bgr = cv2.resize(native, (256, 256), interpolation=cv2.INTER_AREA)
+        analysis_patch = swapped_256_bgr
 
-        oval_256 = None
-        if oval_points_full is not None and len(oval_points_full) >= 12:
-            ones = np.ones((len(oval_points_full), 1), dtype=np.float32)
-            homog = np.hstack([oval_points_full.astype(np.float32), ones])
-            oval_256 = homog @ aligned.affine_matrix.T
-
-        if stabilizer and flicker_reduction:
-            oval_256 = stabilizer.smooth_contour(track_id, oval_256)
-        features, protect = _features(
-            landmarks, frame_bgr.shape, aligned.affine_matrix, expressions or {}
-        )
-        mask_256 = _canonical_face_mask(
-            256, edge_blending=edge_blending, oval_points_256=oval_256
-        )
-        seg_start = time.perf_counter()
-        risk = _guard_occlusions(aligned.crop_bgr, swapped_256_bgr, features)
-        if quality.enhanced:
-            extra = (
-                stabilizer.foreground_mask(track_id, aligned.crop_bgr, mask_256)
-                if stabilizer
-                else foreground(aligned.crop_bgr, None, mask_256)
+        if prepared is None:
+            prepared = self.prepare_masks(
+                frame_bgr,
+                aligned,
+                oval_points_full,
+                landmarks,
+                expressions,
+                edge_blending,
+                flicker_reduction,
+                quality,
+                stabilizer,
+                track_id,
+                timings,
             )
+            started = time.perf_counter()
+        features, protect, mask_256, gray, extra = prepared
+        seg_start = time.perf_counter()
+        risk = _guard_occlusions(aligned.crop_bgr, swapped_256_bgr, features, gray)
+        if extra is not None:
             risk = np.maximum(risk, extra)
         seg_ms = (time.perf_counter() - seg_start) * 1000
         mask_256 *= 1 - np.clip(risk, 0, 1)
@@ -454,13 +512,19 @@ class FaceBlender:
             t = time.perf_counter()
             support = np.clip((mask_256 - 0.55) / 0.4, 0, 1) * (1 - protect)
             candidate = recover(matched_256, quality.restoration, support, features)
+            check_start = time.perf_counter()
             checked = validated(matched_256, candidate, score)
+            if timings is not None:
+                timings["identity_check_ms"] = (
+                    timings.get("identity_check_ms", 0)
+                    + (time.perf_counter() - check_start) * 1000
+                )
             if checked is matched_256 and counters is not None:
                 counters["restoration_rejected"] += 1
             matched_256 = checked
             if timings is not None:
                 timings["restoration_ms"] = (
-                    timings.get("restoration_ms", 0) + (time.perf_counter() - t) * 1000
+                    timings.get("restoration_ms", 0) + (check_start - t) * 1000
                 )
         # Warp only pixels touched by the mask (plus interpolation support).
         x, y, w, h = cv2.boundingRect((mask_256 > 0).astype(np.uint8))
@@ -484,26 +548,88 @@ class FaceBlender:
         roi_inv[0, 2] -= float(x1)
         roi_inv[1, 2] -= float(y1)
 
-        warped_face = cv2.warpAffine(
+        # All track state has been updated. Only immutable patch data and the
+        # exclusively owned frame travel to the existing encoder thread.
+        finish = partial(
+            _finish_frame,
+            frame_bgr,
             matched_256,
-            roi_inv,
-            (roi_w, roi_h),
-            flags=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        warped_mask = cv2.warpAffine(
             mask_256,
             roi_inv,
-            (roi_w, roi_h),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0.0,
+            (x1, y1, x2, y2),
+            detail,
+            in_place,
+            features,
+            protect,
+            quality.fast,
+            native,
+            analysis_patch,
         )
-        out = frame_bgr.copy()
-        original = frame_bgr[y1:y2, x1:x2]
-        # For small target faces the high band carries feature contours rather
-        # than fine skin texture. Fade it out below the native model resolution.
-        texture_scale = float(np.clip((min(roi_w, roi_h) - 140) / 180, 0, 1))
-        textured = _restore_detail(original, warped_face, detail * texture_scale)
-        out[y1:y2, x1:x2] = cv2.blendLinear(textured, original, warped_mask, 1 - warped_mask)
-        return out
+        return finish if defer_warp else finish()
+
+
+def _feature_detail(patch, features, protect, mask, amount):
+    """Boost existing generated luminance edges without borrowing source eyes."""
+    if amount <= 0:
+        return patch
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    band = cv2.subtract(gray, cv2.GaussianBlur(gray, (7, 7), 1.25), dtype=cv2.CV_32F)
+    # Suppress quantization noise and cap contrast changes at hard contours.
+    band = np.sign(band) * np.maximum(np.abs(band) - 1, 0)
+    gain = (0.62 + 1.35 * features) * amount
+    support = np.clip((mask - 0.6) * 3, 0, 1) * (1 - protect)
+    delta = np.rint(np.clip(band * gain, -12, 12) * support).astype(np.int16)
+    return cv2.add(patch, cv2.merge([delta] * 3), dtype=cv2.CV_8U)
+
+
+def _finish_frame(
+    frame_bgr,
+    matched_256,
+    mask_256,
+    roi_inv,
+    bounds,
+    detail,
+    in_place,
+    features,
+    protect,
+    fast,
+    native,
+    analysis_patch,
+):
+    x1, y1, x2, y2 = bounds
+    roi_w, roi_h = x2 - x1, y2 - y1
+    if not fast:
+        scale = float(np.clip((min(roi_w, roi_h) - 140) / 120, 0, 1))
+        matched_256 = _feature_detail(matched_256, features, protect, mask_256, detail * scale)
+    face_inv = roi_inv
+    if native is not None:
+        # Lift the lighting, stabilization and detail corrections only. Preserve
+        # the native generator pixels through the final inverse warp.
+        correction = cv2.subtract(matched_256, analysis_patch, dtype=cv2.CV_16S)
+        matched_256 = cv2.add(native, cv2.resize(correction, (512, 512)), dtype=cv2.CV_8U)
+        face_inv = roi_inv.copy()
+        face_inv[:, :2] *= 0.5
+        face_inv[:, 2] -= 0.5 * face_inv[:, :2].sum(axis=1)
+    warped_face = cv2.warpAffine(
+        matched_256,
+        face_inv,
+        (roi_w, roi_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    warped_mask = cv2.warpAffine(
+        mask_256,
+        roi_inv,
+        (roi_w, roi_h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    out = frame_bgr.view() if in_place else frame_bgr.copy()
+    original = frame_bgr[y1:y2, x1:x2]
+    # For small target faces the high band carries feature contours rather
+    # than fine skin texture. Fade it out below the native model resolution.
+    texture_scale = float(np.clip((min(roi_w, roi_h) - 140) / 180, 0, 1))
+    textured = _restore_detail(original, warped_face, detail * texture_scale)
+    out[y1:y2, x1:x2] = cv2.blendLinear(textured, original, warped_mask, 1 - warped_mask)
+    return out

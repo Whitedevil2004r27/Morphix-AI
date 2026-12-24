@@ -1,0 +1,13 @@
+Morphix AI
+Copyright [YYYY] [Morphix AI Project Owner]
+
+This product includes software developed for the Morphix AI project
+("New Face. Same Motion.").
+
+STATUS: DRAFT NOTICE PENDING PROJECT-OWNER LICENSE APPROVAL.
+This NOTICE applies exclusively to Morphix AI application source code.
+Pretrained AI model weights are NOT distributed with this repository;
+see MODEL_LICENSES.md for upstream model provenance, checksums, and
+weight-level licensing restrictions.
+See THIRD_PARTY_NOTICES.md and docs/SBOM.json for third-party software
+dependencies and notices.

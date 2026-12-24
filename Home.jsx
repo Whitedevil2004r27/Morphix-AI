@@ -98,18 +98,16 @@ export function Story({ demo = false }) {
       let id = setInterval(() => set((p) => Math.min(5.99, p + 0.01)), 40);
       return () => clearInterval(id);
     }
-    const read = () =>
+    const read = () => {
+      if (!ref.current) return;
+      const range = Math.max(1, ref.current.offsetHeight - innerHeight);
       set(
         Math.max(
           0,
-          Math.min(
-            5.99,
-            (-ref.current.getBoundingClientRect().top /
-              (ref.current.offsetHeight - innerHeight)) *
-              6,
-          ),
+          Math.min(5.99, (-ref.current.getBoundingClientRect().top / range) * 6),
         ),
       );
+    };
     read();
     window.addEventListener("scroll", read);
     return () => window.removeEventListener("scroll", read);
@@ -277,7 +275,7 @@ export function Features() {
         ],
         [
           "Light and texture",
-          "Set skin tone, edge blending, detail restoration and lighting preferences for a future render.",
+          "Set skin tone, edge blending, detail restoration and lighting preferences for your local AI render.",
         ],
         [
           "Motion and timing",
@@ -296,8 +294,9 @@ export function Features() {
         </a>
       ))}
       <p>
-        Face tracking and transformation are simulated. Rendering is
-        unavailable.
+        Face detection, tracking, replacement, and MP4 export run locally in
+        this research preview. The landing page hero preview uses a simulated
+        demo clip.
       </p>
       <Launch />
     </main>

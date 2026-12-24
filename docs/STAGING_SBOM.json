@@ -1,0 +1,6861 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:c41ce3dd-5197-4833-9715-e91fc92efb7a",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-21T21:06:07.900985+00:00",
+    "component": {
+      "type": "application",
+      "name": "morphix-ai-staging-stack",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "morphix:phase",
+        "value": "3.7"
+      },
+      {
+        "name": "morphix:restricted_weights_included",
+        "value": "false"
+      },
+      {
+        "name": "morphix:container_image_pinning",
+        "value": "immutable-sha256"
+      },
+      {
+        "name": "morphix:backend_sqlite_omitted",
+        "value": "true"
+      },
+      {
+        "name": "morphix:images_covered",
+        "value": "5/5 (backend-distroless-pg-only, frontend, postgres16, valkey8, s3-versitygw-go1275)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "@emnapi/runtime",
+      "version": "1.11.3",
+      "purl": "pkg:npm/%40emnapi/runtime@1.11.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/darwin-arm64",
+      "version": "4.1.5",
+      "purl": "pkg:npm/%40ffmpeg-installer/darwin-arm64@4.1.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "https://git.ffmpeg.org/gitweb/ffmpeg.git/blob_plain/HEAD:/LICENSE.md"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/darwin-x64",
+      "version": "4.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/darwin-x64@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-2.1"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/ffmpeg",
+      "version": "1.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/ffmpeg@1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-2.1"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/linux-arm",
+      "version": "4.1.3",
+      "purl": "pkg:npm/%40ffmpeg-installer/linux-arm@4.1.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/linux-arm64",
+      "version": "4.1.4",
+      "purl": "pkg:npm/%40ffmpeg-installer/linux-arm64@4.1.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/linux-ia32",
+      "version": "4.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/linux-ia32@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/linux-x64",
+      "version": "4.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/linux-x64@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/win32-ia32",
+      "version": "4.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/win32-ia32@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@ffmpeg-installer/win32-x64",
+      "version": "4.1.0",
+      "purl": "pkg:npm/%40ffmpeg-installer/win32-x64@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "GPLv3"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@fontsource-variable/inter",
+      "version": "5.3.2",
+      "purl": "pkg:npm/%40fontsource-variable/inter@5.3.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "OFL-1.1"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/colour",
+      "version": "1.1.0",
+      "purl": "pkg:npm/%40img/colour@1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-darwin-arm64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-darwin-arm64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-darwin-x64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-darwin-x64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-freebsd-wasm32",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-freebsd-wasm32@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-darwin-arm64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-darwin-arm64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-darwin-x64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-darwin-x64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-arm",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-arm@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-arm64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-arm64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-ppc64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-ppc64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-riscv64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-riscv64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-s390x",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-s390x@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linux-x64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linux-x64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linuxmusl-arm64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linuxmusl-arm64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-libvips-linuxmusl-x64",
+      "version": "1.3.5",
+      "purl": "pkg:npm/%40img/sharp-libvips-linuxmusl-x64@1.3.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-arm",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-arm@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-arm64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-arm64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-ppc64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-ppc64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-riscv64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-riscv64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-s390x",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-s390x@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linux-x64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linux-x64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linuxmusl-arm64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linuxmusl-arm64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-linuxmusl-x64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-linuxmusl-x64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-wasm32",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-wasm32@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 AND LGPL-3.0-or-later AND MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-webcontainers-wasm32",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-webcontainers-wasm32@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-win32-arm64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-win32-arm64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 AND LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-win32-ia32",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-win32-ia32@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 AND LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@img/sharp-win32-x64",
+      "version": "0.35.6",
+      "purl": "pkg:npm/%40img/sharp-win32-x64@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 AND LGPL-3.0-or-later"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@oxc-project/types",
+      "version": "0.161.0",
+      "purl": "pkg:npm/%40oxc-project/types@0.161.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-android-arm-eabi",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-android-arm-eabi@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-android-arm64",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-android-arm64@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-darwin-arm64",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-darwin-arm64@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-darwin-x64",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-darwin-x64@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-freebsd-x64",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-freebsd-x64@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-arm-gnueabihf",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-arm-gnueabihf@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-arm64-gnu",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-arm64-gnu@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-arm64-musl",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-arm64-musl@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-ppc64-gnu",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-ppc64-gnu@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-s390x-gnu",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-s390x-gnu@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-x64-gnu",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-x64-gnu@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-linux-x64-musl",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-linux-x64-musl@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-openharmony-arm64",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-openharmony-arm64@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-wasm32-wasi",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-wasm32-wasi@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-win32-arm64-msvc",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-win32-arm64-msvc@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/binding-win32-x64-msvc",
+      "version": "1.4.0",
+      "purl": "pkg:npm/%40rolldown/binding-win32-x64-msvc@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "@rolldown/pluginutils",
+      "version": "1.1.2",
+      "purl": "pkg:npm/%40rolldown/pluginutils@1.1.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "detect-libc",
+      "version": "2.1.2",
+      "purl": "pkg:npm/detect-libc@2.1.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "fdir",
+      "version": "6.5.0",
+      "purl": "pkg:npm/fdir@6.5.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "fsevents",
+      "version": "2.3.3",
+      "purl": "pkg:npm/fsevents@2.3.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "idb-keyval",
+      "version": "6.3.0",
+      "purl": "pkg:npm/idb-keyval@6.3.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-android-arm64",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-android-arm64@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-darwin-arm64",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-darwin-arm64@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-darwin-x64",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-darwin-x64@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-freebsd-x64",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-freebsd-x64@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-linux-arm-gnueabihf",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-linux-arm-gnueabihf@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-linux-arm64-gnu",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-linux-arm64-gnu@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-linux-arm64-musl",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-linux-arm64-musl@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-linux-x64-gnu",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-linux-x64-gnu@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-linux-x64-musl",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-linux-x64-musl@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-win32-arm64-msvc",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-win32-arm64-msvc@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lightningcss-win32-x64-msvc",
+      "version": "1.33.0",
+      "purl": "pkg:npm/lightningcss-win32-x64-msvc@1.33.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lucide-react",
+      "version": "1.91.0",
+      "purl": "pkg:npm/lucide-react@1.91.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nanoid",
+      "version": "3.3.20",
+      "purl": "pkg:npm/nanoid@3.3.20",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "napi-windows-process-start-time",
+      "version": "0.1.0",
+      "purl": "pkg:npm/napi-windows-process-start-time@0.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "picocolors",
+      "version": "1.1.1",
+      "purl": "pkg:npm/picocolors@1.1.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "picomatch",
+      "version": "4.0.7",
+      "purl": "pkg:npm/picomatch@4.0.7",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "postcss",
+      "version": "8.5.35",
+      "purl": "pkg:npm/postcss@8.5.35",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "prettier",
+      "version": "3.10.2",
+      "purl": "pkg:npm/prettier@3.10.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "react",
+      "version": "19.3.1",
+      "purl": "pkg:npm/react@19.3.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "react-dom",
+      "version": "19.3.1",
+      "purl": "pkg:npm/react-dom@19.3.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "rolldown",
+      "version": "1.4.0",
+      "purl": "pkg:npm/rolldown@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "scheduler",
+      "version": "0.28.0",
+      "purl": "pkg:npm/scheduler@0.28.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "semver",
+      "version": "7.8.6",
+      "purl": "pkg:npm/semver@7.8.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "sharp",
+      "version": "0.35.6",
+      "purl": "pkg:npm/sharp@0.35.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "source-map-js",
+      "version": "1.3.0",
+      "purl": "pkg:npm/source-map-js@1.3.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "three",
+      "version": "0.187.0",
+      "purl": "pkg:npm/three@0.187.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "required"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tinyglobby",
+      "version": "0.2.17",
+      "purl": "pkg:npm/tinyglobby@0.2.17",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tslib",
+      "version": "2.9.1",
+      "purl": "pkg:npm/tslib@2.9.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "0BSD"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "vite",
+      "version": "8.4.2",
+      "purl": "pkg:npm/vite@8.4.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "npm"
+        },
+        {
+          "name": "scope",
+          "value": "dev"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "absl-py",
+      "version": "2.5.1",
+      "purl": "pkg:pypi/absl-py@2.5.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "annotated-doc",
+      "version": "0.0.7",
+      "purl": "pkg:pypi/annotated-doc@0.0.7",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "purl": "pkg:pypi/annotated-types@0.8.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "anyio",
+      "version": "4.16.0",
+      "purl": "pkg:pypi/anyio@4.16.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "av",
+      "version": "18.1.1",
+      "purl": "pkg:pypi/av@18.1.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "certifi",
+      "version": "2026.11.20",
+      "purl": "pkg:pypi/certifi@2026.11.20",
+      "licenses": [
+        {
+          "license": {
+            "name": "MPL-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cffi",
+      "version": "2.1.1",
+      "purl": "pkg:pypi/cffi@2.1.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT-0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "click",
+      "version": "8.5.1",
+      "purl": "pkg:pypi/click@8.5.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "colorama",
+      "version": "0.4.6",
+      "purl": "pkg:pypi/colorama@0.4.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "contourpy",
+      "version": "1.3.3",
+      "purl": "pkg:pypi/contourpy@1.3.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cryptography",
+      "version": "51.0.1",
+      "purl": "pkg:pypi/cryptography@51.0.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cycler",
+      "version": "0.12.1",
+      "purl": "pkg:pypi/cycler@0.12.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "fastapi",
+      "version": "0.168.0",
+      "purl": "pkg:pypi/fastapi@0.168.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "flatbuffers",
+      "version": "25.12.19",
+      "purl": "pkg:pypi/flatbuffers@25.12.19",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache 2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "fonttools",
+      "version": "4.69.1",
+      "purl": "pkg:pypi/fonttools@4.69.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "h11",
+      "version": "0.16.0",
+      "purl": "pkg:pypi/h11@0.16.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpcore",
+      "version": "1.0.9",
+      "purl": "pkg:pypi/httpcore@1.0.9",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpcore2",
+      "version": "2.18.1",
+      "purl": "pkg:pypi/httpcore2@2.18.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpx",
+      "version": "0.29.0",
+      "purl": "pkg:pypi/httpx@0.29.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "httpx2",
+      "version": "2.18.1",
+      "purl": "pkg:pypi/httpx2@2.18.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "idna",
+      "version": "3.22",
+      "purl": "pkg:pypi/idna@3.22",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "iniconfig",
+      "version": "2.3.1",
+      "purl": "pkg:pypi/iniconfig@2.3.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "kiwisolver",
+      "version": "1.5.1",
+      "purl": "pkg:pypi/kiwisolver@1.5.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "matplotlib",
+      "version": "3.11.2",
+      "purl": "pkg:pypi/matplotlib@3.11.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "Python Software Foundation License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "mediapipe",
+      "version": "1.4.0",
+      "purl": "pkg:pypi/mediapipe@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache 2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "mpmath",
+      "version": "1.3.0",
+      "purl": "pkg:pypi/mpmath@1.3.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "numpy",
+      "version": "2.4.6",
+      "purl": "pkg:pypi/numpy@2.4.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "onnxruntime-directml",
+      "version": "1.24.4",
+      "purl": "pkg:pypi/onnxruntime-directml@1.24.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT License"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "opencv-contrib-python",
+      "version": "5.1.0.95",
+      "purl": "pkg:pypi/opencv-contrib-python@5.1.0.95",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache 2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "opentelemetry-api",
+      "version": "1.46.1",
+      "purl": "pkg:pypi/opentelemetry-api@1.46.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "packaging",
+      "version": "26.4",
+      "purl": "pkg:pypi/packaging@26.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR BSD-2-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pillow",
+      "version": "13.0.0",
+      "purl": "pkg:pypi/pillow@13.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT-CMU"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pluggy",
+      "version": "1.7.0",
+      "purl": "pkg:pypi/pluggy@1.7.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "protobuf",
+      "version": "7.37.0",
+      "purl": "pkg:pypi/protobuf@7.37.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "psutil",
+      "version": "7.2.2",
+      "purl": "pkg:pypi/psutil@7.2.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pycparser",
+      "version": "3.12",
+      "purl": "pkg:pypi/pycparser@3.12",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pydantic",
+      "version": "2.14.4",
+      "purl": "pkg:pypi/pydantic@2.14.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pydantic-settings",
+      "version": "2.16.4",
+      "purl": "pkg:pypi/pydantic-settings@2.16.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pydantic_core",
+      "version": "2.50.5",
+      "purl": "pkg:pypi/pydantic-core@2.50.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "Pygments",
+      "version": "2.21.0",
+      "purl": "pkg:pypi/pygments@2.21.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-2-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pyparsing",
+      "version": "3.3.3",
+      "purl": "pkg:pypi/pyparsing@3.3.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pytest",
+      "version": "9.2.0",
+      "purl": "pkg:pypi/pytest@9.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "python-dateutil",
+      "version": "4.0.0",
+      "purl": "pkg:pypi/python-dateutil@4.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "python-dotenv",
+      "version": "1.2.4",
+      "purl": "pkg:pypi/python-dotenv@1.2.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "python-multipart",
+      "version": "0.0.34",
+      "purl": "pkg:pypi/python-multipart@0.0.34",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ruff",
+      "version": "0.17.7",
+      "purl": "pkg:pypi/ruff@0.17.7",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "sounddevice",
+      "version": "0.5.6",
+      "purl": "pkg:pypi/sounddevice@0.5.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "starlette",
+      "version": "1.10.0",
+      "purl": "pkg:pypi/starlette@1.10.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "sympy",
+      "version": "1.14.0",
+      "purl": "pkg:pypi/sympy@1.14.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "truststore",
+      "version": "0.10.5",
+      "purl": "pkg:pypi/truststore@0.10.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "purl": "pkg:pypi/typing-inspection@0.4.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "purl": "pkg:pypi/typing-extensions@4.16.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "PSF-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata",
+      "version": "2026.6",
+      "purl": "pkg:pypi/tzdata@2026.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "uvicorn",
+      "version": "0.56.0",
+      "purl": "pkg:pypi/uvicorn@0.56.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "ecosystem",
+          "value": "pypi"
+        }
+      ]
+    },
+    {
+      "type": "operating-system",
+      "name": "debian",
+      "version": "13.8",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "base-files",
+      "version": "13.8+deb13u8",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/base-files@13.8%2Bdeb13u8?arch=amd64&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        },
+        {
+          "license": {
+            "name": "verbatim"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ca-certificates",
+      "version": "20250419+deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/ca-certificates@20250419%2Bdeb13u1?arch=all&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "gcc-14-base",
+      "version": "14.2.0-19",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/gcc-14-base@14.2.0-19?arch=amd64&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-3.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "GFDL-1.2-only"
+          }
+        },
+        {
+          "license": {
+            "id": "Artistic-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libbz2-1.0",
+      "version": "1.0.8-6",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        },
+        {
+          "name": "morphix:copied_so_path",
+          "value": "/usr/lib/x86_64-linux-gnu/libbz2.so.1.0.4"
+        },
+        {
+          "name": "morphix:dpkg_status_file",
+          "value": "/var/lib/dpkg/status.d/libbz2-1.0"
+        }
+      ],
+      "purl": "pkg:deb/debian/libbz2-1.0@1.0.8-6?arch=amd64&distro=debian-13.8",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "c630f057efedc12f848710d71f40283895591e5b4608539f387895c64e0553da"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libc6",
+      "version": "2.41-12+deb13u6",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u6?arch=amd64&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "name": "LGPL-2.1-or-later WITH link-exception"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-3.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "name": "GPL-2.0-or-later WITH link-exception"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "FSFAP"
+          }
+        },
+        {
+          "license": {
+            "name": "Carnegie"
+          }
+        },
+        {
+          "license": {
+            "name": "Inner-Net"
+          }
+        },
+        {
+          "license": {
+            "name": "MIT-like-Lord"
+          }
+        },
+        {
+          "license": {
+            "name": "BSD-like-Spencer"
+          }
+        },
+        {
+          "license": {
+            "name": "PCRE"
+          }
+        },
+        {
+          "license": {
+            "name": "BSD-3-clause-Carnegie"
+          }
+        },
+        {
+          "license": {
+            "id": "Unicode-DFS-2016"
+          }
+        },
+        {
+          "license": {
+            "id": "BSL-1.0"
+          }
+        },
+        {
+          "license": {
+            "id": "SunPro"
+          }
+        },
+        {
+          "license": {
+            "name": "CORE-MATH"
+          }
+        },
+        {
+          "license": {
+            "name": "BSD-3-clause-Berkeley"
+          }
+        },
+        {
+          "license": {
+            "name": "BSD-3-clause-WIDE"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        },
+        {
+          "license": {
+            "name": "BSD-3-clause-Oracle"
+          }
+        },
+        {
+          "license": {
+            "name": "DEC"
+          }
+        },
+        {
+          "license": {
+            "name": "IBM"
+          }
+        },
+        {
+          "license": {
+            "id": "ISC"
+          }
+        },
+        {
+          "license": {
+            "name": "Univ-Coimbra"
+          }
+        },
+        {
+          "license": {
+            "name": "public-domain"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-3.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-only"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-3.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libffi8",
+      "version": "3.4.8-2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        },
+        {
+          "name": "morphix:copied_so_path",
+          "value": "/usr/lib/x86_64-linux-gnu/libffi.so.8.1.4"
+        },
+        {
+          "name": "morphix:dpkg_status_file",
+          "value": "/var/lib/dpkg/status.d/libffi8"
+        }
+      ],
+      "purl": "pkg:deb/debian/libffi8@3.4.8-2?arch=amd64&distro=debian-13.8",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "922024ec5a23f7de1095b1cff2f6cbfb377b5d58cd51fd0ec2e8fe35427653e2"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libgcc-s1",
+      "version": "14.2.0-19",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libgcc-s1@14.2.0-19?arch=amd64&distro=debian-13.8"
+    },
+    {
+      "type": "library",
+      "name": "libgomp1",
+      "version": "14.2.0-19",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libgomp1@14.2.0-19?arch=amd64&distro=debian-13.8"
+    },
+    {
+      "type": "library",
+      "name": "liblzma5",
+      "version": "5.8.1-1+deb13u2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        },
+        {
+          "name": "morphix:copied_so_path",
+          "value": "/usr/lib/x86_64-linux-gnu/liblzma.so.5.8.1"
+        },
+        {
+          "name": "morphix:dpkg_status_file",
+          "value": "/var/lib/dpkg/status.d/liblzma5"
+        }
+      ],
+      "purl": "pkg:deb/debian/liblzma5@5.8.1-1%2Bdeb13u2?arch=amd64&distro=debian-13.8",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7ca392e92ebb94b6f8ee094cbd5243185e4452377b94acc657f7ba8c8f9dda2c"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libssl3t64",
+      "version": "3.5.10-1~deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libssl3t64@3.5.10-1~deb13u1?arch=amd64&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "Artistic-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-1.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-1.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libstdc++6",
+      "version": "14.2.0-19",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libstdc%2B%2B6@14.2.0-19?arch=amd64&distro=debian-13.8"
+    },
+    {
+      "type": "library",
+      "name": "libzstd1",
+      "version": "1.5.7+dfsg-1+deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1%2Bdeb13u1?arch=amd64&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        },
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "media-types",
+      "version": "13.0.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/media-types@13.0.0?arch=all&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "name": "ad-hoc"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "netbase",
+      "version": "6.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/netbase@6.5?arch=all&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata-legacy",
+      "version": "2026f-0+deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/tzdata-legacy@2026f-0%2Bdeb13u1?arch=all&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "name": "public-domain"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata",
+      "version": "2026f-0+deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/tzdata@2026f-0%2Bdeb13u1?arch=all&distro=debian-13.8",
+      "licenses": [
+        {
+          "license": {
+            "name": "public-domain"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zlib1g",
+      "version": "1:1.3.dfsg+really1.3.1-1+deb13u1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:deb/debian/zlib1g@1.3.dfsg%2Breally1.3.1-1%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "boto3",
+      "version": "1.37.18",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/boto3@1.37.18",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "botocore",
+      "version": "1.37.38",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/botocore@1.37.38",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "jmespath",
+      "version": "1.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/jmespath@1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "onnxruntime",
+      "version": "1.32.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/onnxruntime@1.32.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "opencv-contrib-python-headless",
+      "version": "5.1.0.95",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/opencv-contrib-python-headless@5.1.0.95",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "psycopg-binary",
+      "version": "3.2.6",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/psycopg-binary@3.2.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "psycopg-pool",
+      "version": "3.2.6",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/psycopg-pool@3.2.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "psycopg",
+      "version": "3.2.6",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/psycopg@3.2.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-3.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "python-dateutil",
+      "version": "2.9.0.post0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/python-dateutil@2.9.0.post0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "redis",
+      "version": "5.2.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/redis@5.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "s3transfer",
+      "version": "0.11.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/s3transfer@0.11.5",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "six",
+      "version": "1.17.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/six@1.17.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "urllib3",
+      "version": "2.8.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-backend-distroless-pg-only"
+        }
+      ],
+      "purl": "pkg:pypi/urllib3@2.8.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "operating-system",
+      "name": "alpine",
+      "version": "3.24.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout-data",
+      "version": "3.7.2-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout-data@3.7.2-r1?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout",
+      "version": "3.7.2-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.7.2-r1?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-keys",
+      "version": "2.6-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-release",
+      "version": "3.24.4-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-release@3.24.4-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "apk-tools",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/apk-tools@3.0.13-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox-binsh",
+      "version": "1.37.0-r35",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox",
+      "version": "1.37.0-r35",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ca-certificates-bundle",
+      "version": "20261020-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "gettext-envsubst",
+      "version": "1.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/gettext-envsubst@1.0-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libapk",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libapk@3.0.13-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libcrypto3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libintl",
+      "version": "1.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libintl@1.0-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libssl3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl-utils",
+      "version": "1.2.6-r3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl-utils@1.2.6-r3?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl",
+      "version": "1.2.6-r3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl@1.2.6-r3?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nginx",
+      "version": "1.31.7-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/nginx@1.31.7-r1?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "2-clause"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "name": "license"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pcre2",
+      "version": "10.49-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/pcre2@10.49-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "scanelf",
+      "version": "1.3.9-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/scanelf@1.3.9-r1?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ssl_client",
+      "version": "1.37.0-r35",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata",
+      "version": "2026f-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "Public-Domain"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zlib",
+      "version": "1.4-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-frontend-nginx"
+        }
+      ],
+      "purl": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.24.2",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ]
+    },
+    {
+      "type": "operating-system",
+      "name": "alpine",
+      "version": "3.25.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": ".postgresql-rundeps",
+      "version": "20261216.022507",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/.postgresql-rundeps@20261216.022507?arch=noarch&distro=3.25.1"
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout-data",
+      "version": "3.8.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout-data@3.8.0-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout",
+      "version": "3.8.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.8.0-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-keys",
+      "version": "2.6-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-release",
+      "version": "3.25.1-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-release@3.25.1-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "apk-tools",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/apk-tools@3.0.13-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "bash",
+      "version": "5.3.9-r2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/bash@5.3.9-r2?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox-binsh",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox-binsh@1.38.0-r13?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox@1.38.0-r13?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ca-certificates-bundle",
+      "version": "20261020-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "gdbm",
+      "version": "1.26-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/gdbm@1.26-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "icu-data-full",
+      "version": "78.3-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/icu-data-full@78.3-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "ICU"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "icu-libs",
+      "version": "78.3-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/icu-libs@78.3-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "ICU"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "keyutils-libs",
+      "version": "1.6.3-r4",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/keyutils-libs@1.6.3-r4?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "krb5-conf",
+      "version": "1.0-r2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/krb5-conf@1.0-r2?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "krb5-libs",
+      "version": "1.22.5-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/krb5-libs@1.22.5-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libapk",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libapk@3.0.13-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libcom_err",
+      "version": "1.47.4-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcom_err@1.47.4-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libcrypto3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libedit",
+      "version": "20260512.3.1-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libedit@20260512.3.1-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libffi",
+      "version": "3.8.3-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libffi@3.8.3-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libgcc",
+      "version": "15.2.0-r9",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libgcc@15.2.0-r9?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libldap",
+      "version": "2.6.15-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libldap@2.6.15-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "OLDAP-2.8"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libncursesw",
+      "version": "6.6_p20261114-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libncursesw@6.6_p20261114-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "X-11"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libsasl",
+      "version": "2.1.28-r9",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libsasl@2.1.28-r9?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause-Attribution"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-4-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libssl3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libstdc++",
+      "version": "15.2.0-r9",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libstdc%2B%2B@15.2.0-r9?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libuuid",
+      "version": "2.42.4-r3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libuuid@2.42.4-r3?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libverto",
+      "version": "0.3.2-r2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libverto@0.3.2-r2?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libxml2",
+      "version": "2.13.9-r5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libxml2@2.13.9-r5?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libxslt",
+      "version": "1.1.43-r4",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libxslt@1.1.43-r4?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "X-11"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "llvm22-libs",
+      "version": "22.1.8-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/llvm22-libs@22.1.8-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lz4-libs",
+      "version": "1.10.0-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/lz4-libs@1.10.0-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl-utils",
+      "version": "1.2.6-r7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl-utils@1.2.6-r7?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl",
+      "version": "1.2.6-r7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl@1.2.6-r7?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ncurses-terminfo-base",
+      "version": "6.6_p20261114-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ncurses-terminfo-base@6.6_p20261114-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "X-11"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "nss_wrapper",
+      "version": "1.1.12-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/nss_wrapper@1.1.12-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "readline",
+      "version": "8.3.3-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/readline@8.3.3-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "scanelf",
+      "version": "1.3.11-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/scanelf@1.3.11-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ssl_client",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ssl_client@1.38.0-r13?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "su-exec",
+      "version": "0.3-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/su-exec@0.3-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata",
+      "version": "2026f-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "Public-Domain"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "xz-libs",
+      "version": "5.8.5-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/xz-libs@5.8.5-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "0BSD"
+          }
+        },
+        {
+          "license": {
+            "name": "Public-Domain"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zlib",
+      "version": "1.4-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zstd-libs",
+      "version": "1.6.0-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/zstd-libs@1.6.0-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zstd",
+      "version": "1.6.0-r1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-postgres-16"
+        }
+      ],
+      "purl": "pkg:apk/alpine/zstd@1.6.0-r1?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "operating-system",
+      "name": "alpine",
+      "version": "3.25.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout-data",
+      "version": "3.8.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout-data@3.8.0-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-baselayout",
+      "version": "3.8.0-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-baselayout@3.8.0-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-keys",
+      "version": "2.6-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-keys@2.6-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "alpine-release",
+      "version": "3.25.1-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/alpine-release@3.25.1-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "apk-tools",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/apk-tools@3.0.13-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox-binsh",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox-binsh@1.38.0-r13?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "busybox",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/busybox@1.38.0-r13?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ca-certificates-bundle",
+      "version": "20261020-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ca-certificates-bundle@20261020-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        },
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libapk",
+      "version": "3.0.13-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libapk@3.0.13-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libcap-ng",
+      "version": "0.9.6-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcap-ng@0.9.6-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libcrypto3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libcrypto3@3.5.10-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libeconf",
+      "version": "0.8.8-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libeconf@0.8.8-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libgcc",
+      "version": "15.2.0-r9",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libgcc@15.2.0-r9?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        },
+        {
+          "license": {
+            "id": "LGPL-2.1-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libssl3",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libssl3@3.5.10-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl-utils",
+      "version": "1.2.6-r7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl-utils@1.2.6-r7?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        },
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        },
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "musl",
+      "version": "1.2.6-r7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/musl@1.2.6-r7?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "openssl",
+      "version": "3.5.10-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/openssl@3.5.10-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "scanelf",
+      "version": "1.3.11-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/scanelf@1.3.11-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "setpriv",
+      "version": "2.42.4-r3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/setpriv@2.42.4-r3?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ssl_client",
+      "version": "1.38.0-r13",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/ssl_client@1.38.0-r13?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tini",
+      "version": "0.19.0-r3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/tini@0.19.0-r3?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "tzdata",
+      "version": "2026f-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/tzdata@2026f-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Public-Domain"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zlib",
+      "version": "1.4-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-valkey-8"
+        }
+      ],
+      "purl": "pkg:apk/alpine/zlib@1.4-r0?arch=x86_64&distro=3.25.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "usr/local/bin/versitygw",
+      "version": "",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "apk-tools",
+      "version": "3.0.14-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:apk/alpine/apk-tools@3.0.14-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libapk",
+      "version": "3.0.14-r0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:apk/alpine/libapk@3.0.14-r0?arch=x86_64&distro=3.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-only"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "github.com/apache/arrow-go/v18",
+      "version": "v18.9.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/apache/arrow-go/v18@v18.9.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream",
+      "version": "v1.7.29",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream@v1.7.29"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/config",
+      "version": "v1.33.23",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/config@v1.33.23"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/credentials",
+      "version": "v1.21.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/credentials@v1.21.5"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/feature/ec2/imds",
+      "version": "v1.20.11",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/feature/ec2/imds@v1.20.11"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager",
+      "version": "v0.5.14",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager@v0.5.14"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/internal/configsources",
+      "version": "v1.5.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/internal/configsources@v1.5.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2",
+      "version": "v2.8.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/internal/endpoints/v2@v2.8.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/internal/v4a",
+      "version": "v1.5.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/internal/v4a@v1.5.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/iam",
+      "version": "v1.68.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/iam@v1.68.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding",
+      "version": "v1.13.27",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding@v1.13.27"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/internal/checksum",
+      "version": "v1.11.16",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/internal/checksum@v1.11.16"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url",
+      "version": "v1.14.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/internal/presigned-url@v1.14.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/internal/s3shared",
+      "version": "v1.20.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/internal/s3shared@v1.20.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/s3",
+      "version": "v1.117.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/s3@v1.117.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/signin",
+      "version": "v1.14.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/signin@v1.14.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/sso",
+      "version": "v1.39.7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/sso@v1.39.7"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/ssooidc",
+      "version": "v1.44.7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/ssooidc@v1.44.7"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2/service/sts",
+      "version": "v1.53.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2/service/sts@v1.53.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/aws-sdk-go-v2",
+      "version": "v1.49.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go-v2@v1.49.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/aws/smithy-go",
+      "version": "v1.28.11",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/aws/smithy-go@v1.28.11"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "version": "v1.24.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/azure-sdk-for-go/sdk/azcore@v1.24.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+      "version": "v1.15.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/azure-sdk-for-go/sdk/azidentity@v1.15.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/internal",
+      "version": "v1.13.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/azure-sdk-for-go/sdk/internal@v1.13.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob",
+      "version": "v1.8.3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/azure-sdk-for-go/sdk/storage/azblob@v1.8.3"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/storage/internal",
+      "version": "v0.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/azure-sdk-for-go/sdk/storage/internal@v0.1.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/Azure/go-ntlmssp",
+      "version": "v0.1.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azure/go-ntlmssp@v0.1.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/AzureAD/microsoft-authentication-library-for-go",
+      "version": "v1.10.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/azuread/microsoft-authentication-library-for-go@v1.10.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/cespare/xxhash/v2",
+      "version": "v2.3.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/cespare/xxhash/v2@v2.3.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/cpuguy83/go-md2man/v2",
+      "version": "v2.0.7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/cpuguy83/go-md2man/v2@v2.0.7"
+    },
+    {
+      "type": "library",
+      "name": "github.com/DataDog/datadog-go/v5",
+      "version": "v5.9.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/datadog/datadog-go/v5@v5.9.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/davecgh/go-spew",
+      "version": "v1.1.2-0.20180830191138-d8f796af33cc",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc"
+    },
+    {
+      "type": "library",
+      "name": "github.com/go-asn1-ber/asn1-ber",
+      "version": "v1.5.8",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/go-asn1-ber/asn1-ber@v1.5.8"
+    },
+    {
+      "type": "library",
+      "name": "github.com/go-ldap/ldap/v3",
+      "version": "v3.4.15",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/go-ldap/ldap/v3@v3.4.15"
+    },
+    {
+      "type": "library",
+      "name": "github.com/goccy/go-json",
+      "version": "v0.12.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/goccy/go-json@v0.12.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/gofiber/fiber/v3",
+      "version": "v3.7.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/gofiber/fiber/v3@v3.7.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/gofiber/schema",
+      "version": "v1.10.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/gofiber/schema@v1.10.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/gofiber/utils/v2",
+      "version": "v2.6.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/gofiber/utils/v2@v2.6.5"
+    },
+    {
+      "type": "library",
+      "name": "github.com/golang-jwt/jwt/v5",
+      "version": "v5.3.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/golang-jwt/jwt/v5@v5.3.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/google/flatbuffers",
+      "version": "v25.12.19+incompatible",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/google/flatbuffers@v25.12.19%2Bincompatible"
+    },
+    {
+      "type": "library",
+      "name": "github.com/google/uuid",
+      "version": "v1.6.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/google/uuid@v1.6.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/hashicorp/go-cleanhttp",
+      "version": "v0.5.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/hashicorp/go-cleanhttp@v0.5.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/hashicorp/go-retryablehttp",
+      "version": "v0.7.8",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/hashicorp/go-retryablehttp@v0.7.8"
+    },
+    {
+      "type": "library",
+      "name": "github.com/hashicorp/go-rootcerts",
+      "version": "v1.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/hashicorp/go-rootcerts@v1.1.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/hashicorp/go-secure-stdlib/strutil",
+      "version": "v0.1.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/hashicorp/go-secure-stdlib/strutil@v0.1.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/hashicorp/vault-client-go",
+      "version": "v0.4.3",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/hashicorp/vault-client-go@v0.4.3"
+    },
+    {
+      "type": "library",
+      "name": "github.com/klauspost/compress",
+      "version": "v1.20.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/klauspost/compress@v1.20.5"
+    },
+    {
+      "type": "library",
+      "name": "github.com/klauspost/cpuid/v2",
+      "version": "v2.4.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/klauspost/cpuid/v2@v2.4.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/kylelemons/godebug",
+      "version": "v1.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/kylelemons/godebug@v1.1.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/mattn/go-colorable",
+      "version": "v0.1.16",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/mattn/go-colorable@v0.1.16"
+    },
+    {
+      "type": "library",
+      "name": "github.com/mattn/go-isatty",
+      "version": "v0.0.24",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/mattn/go-isatty@v0.0.24"
+    },
+    {
+      "type": "library",
+      "name": "github.com/minio/crc64nvme",
+      "version": "v1.1.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/minio/crc64nvme@v1.1.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/molecule-man/go-brrr",
+      "version": "v1.3.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/molecule-man/go-brrr@v1.3.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/nats-io/nats.go",
+      "version": "v1.56.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nats.go@v1.56.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/nats-io/nkeys",
+      "version": "v0.4.17",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nkeys@v0.4.17"
+    },
+    {
+      "type": "library",
+      "name": "github.com/nats-io/nuid",
+      "version": "v1.0.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nuid@v1.0.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/oklog/ulid/v2",
+      "version": "v2.1.2",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/oklog/ulid/v2@v2.1.2"
+    },
+    {
+      "type": "library",
+      "name": "github.com/philhofer/fwd",
+      "version": "v1.2.1",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/philhofer/fwd@v1.2.1"
+    },
+    {
+      "type": "library",
+      "name": "github.com/pierrec/lz4/v4",
+      "version": "v4.1.34",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/pierrec/lz4/v4@v4.1.34"
+    },
+    {
+      "type": "library",
+      "name": "github.com/pkg/browser",
+      "version": "v0.0.0-20240102092130-5ac0b6a4141c",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/pkg/browser@v0.0.0-20240102092130-5ac0b6a4141c"
+    },
+    {
+      "type": "library",
+      "name": "github.com/pkg/xattr",
+      "version": "v0.4.12",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/pkg/xattr@v0.4.12"
+    },
+    {
+      "type": "library",
+      "name": "github.com/rabbitmq/amqp091-go",
+      "version": "v1.17.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/rabbitmq/amqp091-go@v1.17.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/russross/blackfriday/v2",
+      "version": "v2.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/ryanuber/go-glob",
+      "version": "v1.0.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/ryanuber/go-glob@v1.0.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/segmentio/kafka-go",
+      "version": "v0.4.51",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/segmentio/kafka-go@v0.4.51"
+    },
+    {
+      "type": "library",
+      "name": "github.com/smira/go-statsd",
+      "version": "v1.3.4",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/smira/go-statsd@v1.3.4"
+    },
+    {
+      "type": "library",
+      "name": "github.com/tinylib/msgp",
+      "version": "v1.6.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/tinylib/msgp@v1.6.5"
+    },
+    {
+      "type": "library",
+      "name": "github.com/urfave/cli/v2",
+      "version": "v2.27.7",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/urfave/cli/v2@v2.27.7"
+    },
+    {
+      "type": "library",
+      "name": "github.com/valyala/bytebufferpool",
+      "version": "v1.0.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/valyala/bytebufferpool@v1.0.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/valyala/fasthttp",
+      "version": "v1.81.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/valyala/fasthttp@v1.81.0"
+    },
+    {
+      "type": "library",
+      "name": "github.com/versity/scoutfs-go",
+      "version": "v0.0.0-20260414000839-70f8b6bdfa96",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/versity/scoutfs-go@v0.0.0-20260414000839-70f8b6bdfa96"
+    },
+    {
+      "type": "library",
+      "name": "github.com/versity/versitygw",
+      "version": "v1.12.0+dirty",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/versity/versitygw@v1.12.0%2Bdirty"
+    },
+    {
+      "type": "library",
+      "name": "github.com/xrash/smetrics",
+      "version": "v0.0.0-20250705151800-55b8f293f342",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/xrash/smetrics@v0.0.0-20250705151800-55b8f293f342"
+    },
+    {
+      "type": "library",
+      "name": "github.com/zeebo/xxh3",
+      "version": "v1.1.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/github.com/zeebo/xxh3@v1.1.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/crypto",
+      "version": "v0.60.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/crypto@v0.60.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/exp",
+      "version": "v0.0.0-20260813180055-c1d0aacb2297",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/exp@v0.0.0-20260813180055-c1d0aacb2297"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/net",
+      "version": "v0.64.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/net@v0.64.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/sync",
+      "version": "v0.25.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/sync@v0.25.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/sys",
+      "version": "v0.50.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/sys@v0.50.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/text",
+      "version": "v0.44.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/text@v0.44.0"
+    },
+    {
+      "type": "library",
+      "name": "golang.org/x/time",
+      "version": "v0.16.0",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/time@v0.16.0"
+    },
+    {
+      "type": "library",
+      "name": "stdlib",
+      "version": "v1.27.5",
+      "properties": [
+        {
+          "name": "morphix:scope",
+          "value": "staging-s3-versitygw-go1275"
+        }
+      ],
+      "purl": "pkg:golang/stdlib@v1.27.5"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import io
 import shutil
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import av
 import cv2
@@ -129,7 +130,9 @@ def test_swapper_cpu_gpu_identity_alignment_and_blending():
         info_cpu = swapper.load("cpu")
         assert info_cpu["device"] == "cpu"
         with MediaPipeLandmarker() as lm:
-            ident = swapper.extract_reference_identity(src_bgr, det, lm)
+            with patch.object(det, "detect", wraps=det.detect) as detect:
+                ident = swapper.extract_reference_identity(src_bgr, det, lm)
+                detect.assert_called_once_with(src_bgr)
             assert ident.embedding.shape == (1, 512)
             assert bool(np.isfinite(ident.embedding).all())
 

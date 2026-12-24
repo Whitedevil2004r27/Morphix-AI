@@ -1,0 +1,172 @@
+# Morphix AI Backend — PostgreSQL-Only Hardened Distroless Runtime Image (Phase 3.7)
+# - Stage 1 (builder): pins official python:3.11-slim@sha256, builds runtime-only /opt/morphix-venv
+#   with headless OpenCV (no libgl1/mesa/libxml2), strips pip/setuptools/wheel/pytest/ruff, omits
+#   unneeded SQLite/libuuid C extensions & shared libraries (staging runs PostgreSQL 16; Windows/local
+#   retains full SQLite), and stages ONLY the 3 verified non-Distroless runtime libraries (libffi8,
+#   libbz2-1.0, liblzma5) WITH their official Debian dpkg status metadata + SHA-256 manifest.
+# - Stage 2 (runtime): official Google Distroless gcr.io/distroless/cc-debian13:nonroot@sha256
+#   (UID 65532, zero shell, zero apt/dpkg/util-linux/mount/login/perl/ncurses/systemd/libsqlite3/libuuid).
+#   Because the 3 copied libraries ship with exact /var/lib/dpkg/status.d/ entries AND
+#   /etc/morphix/copied_libs_manifest.json, Trivy scans 100% of shipped OS libraries with zero blind spots.
+# - Restricted pretrained model weights are NEVER bundled into container images.
+
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+RUN python -m venv /opt/morphix-venv
+ENV PATH="/opt/morphix-venv/bin:$PATH"
+
+COPY backend/requirements.txt backend/requirements-staging.txt ./
+RUN grep -Ev '^(onnxruntime-directml|opencv-python-headless|opencv-contrib-python|python-dateutil|pytest|ruff|iniconfig|pluggy|Pygments|colorama|sounddevice)==' requirements.txt > requirements.linux.runtime.txt \
+    && pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.linux.runtime.txt -r requirements-staging.txt onnxruntime \
+    && pip uninstall -y opencv-contrib-python || true \
+    && pip install --no-cache-dir --no-deps opencv-contrib-python-headless==5.1.0.95 \
+    && rm -rf /opt/morphix-venv/lib/python3.11/site-packages/pip* \
+              /opt/morphix-venv/lib/python3.11/site-packages/setuptools* \
+              /opt/morphix-venv/lib/python3.11/site-packages/wheel* \
+              /opt/morphix-venv/lib/python3.11/site-packages/pkg_resources* \
+              /opt/morphix-venv/lib/python3.11/site-packages/_distutils_hack* \
+              /opt/morphix-venv/lib/python3.11/site-packages/distutils-precedence.pth \
+              /opt/morphix-venv/bin/pip* \
+              /usr/local/lib/python3.11/site-packages/pip* \
+              /usr/local/lib/python3.11/site-packages/setuptools* \
+              /usr/local/lib/python3.11/site-packages/wheel* \
+              /usr/local/lib/python3.11/site-packages/pkg_resources* \
+              /usr/local/lib/python3.11/site-packages/_distutils_hack* \
+              /usr/local/bin/pip* \
+              /usr/local/lib/python3.11/lib-dynload/_sqlite3*.so \
+              /usr/local/lib/python3.11/sqlite3 \
+              /usr/local/lib/python3.11/lib-dynload/_uuid*.so \
+              /build/requirements.linux.runtime.txt
+
+# Remove unused interactive/legacy C extensions whose system libraries are intentionally absent in Distroless
+RUN rm -rf /usr/local/lib/python3.11/lib-dynload/_crypt*.so \
+           /usr/local/lib/python3.11/lib-dynload/_curses*.so \
+           /usr/local/lib/python3.11/lib-dynload/_dbm*.so \
+           /usr/local/lib/python3.11/lib-dynload/_gdbm*.so \
+           /usr/local/lib/python3.11/lib-dynload/_tkinter*.so \
+           /usr/local/lib/python3.11/lib-dynload/readline*.so
+
+# Stage ONLY the exact 3 non-Distroless runtime libraries needed by Python/Pillow (libffi8, libbz2-1.0,
+# liblzma5), record their exact SHA-256 + Debian metadata in /etc/morphix/copied_libs_manifest.json,
+# AND export their official dpkg-query status entries into /stage/dpkg-status/ so Trivy scans them natively.
+RUN python3 - <<'PY'
+import datetime, glob, hashlib, json, os, pathlib, shutil, subprocess
+
+stage_lib = pathlib.Path("/stage/lib")
+stage_dpkg = pathlib.Path("/stage/dpkg-status")
+for d in (
+    stage_lib,
+    stage_dpkg,
+    pathlib.Path("/stage/dirs/var/lib/morphix/storage"),
+    pathlib.Path("/stage/dirs/app/backend/models"),
+    pathlib.Path("/stage/dirs/etc/morphix/certs"),
+):
+    d.mkdir(parents=True, exist_ok=True)
+
+patterns = ("libffi.so.8", "libbz2.so.1", "liblzma.so.5")
+entries = []
+seen_pkgs = set()
+
+for pat in patterns:
+    matches = sorted(glob.glob(f"/usr/lib/x86_64-linux-gnu/{pat}*"))
+    assert matches, f"Required library missing in builder: {pat}"
+    real = os.path.realpath(matches[0])
+    symlinks = []
+    for m in matches:
+        dst = stage_lib / os.path.basename(m)
+        if os.path.islink(m):
+            os.symlink(os.readlink(m), dst)
+            symlinks.append({"link": f"/usr/lib/x86_64-linux-gnu/{os.path.basename(m)}", "target": os.readlink(m)})
+        else:
+            shutil.copy2(m, dst)
+
+    pkg = ""
+    for cand in (matches[0], real, matches[0].replace("/usr/", "/"), real.replace("/usr/", "/")):
+        r = subprocess.run(["dpkg", "-S", cand], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            pkg = r.stdout.splitlines()[0].split(":")[0].strip()
+            break
+    assert pkg, f"Could not resolve Debian package for {pat} ({real})"
+    ver = subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", pkg], text=True).strip()
+    src = subprocess.check_output(["dpkg-query", "-W", "-f=${Source}", pkg], text=True).strip() or pkg
+    arch = subprocess.check_output(["dpkg-query", "-W", "-f=${Architecture}", pkg], text=True).strip()
+    sha = hashlib.sha256(pathlib.Path(real).read_bytes()).hexdigest()
+
+    if pkg not in seen_pkgs:
+        seen_pkgs.add(pkg)
+        status_raw = subprocess.check_output(["dpkg-query", "-s", pkg], text=True)
+        (stage_dpkg / pkg).write_text(status_raw.rstrip() + "\n\n", encoding="utf-8")
+
+    entries.append({
+        "soname": pat,
+        "installed_path": f"/usr/lib/x86_64-linux-gnu/{os.path.basename(real)}",
+        "symlinks": symlinks,
+        "size_bytes": os.path.getsize(real),
+        "sha256": sha,
+        "debian_package": pkg,
+        "source_package": src,
+        "version": ver,
+        "architecture": arch,
+        "dpkg_status_file": f"/var/lib/dpkg/status.d/{pkg}",
+    })
+
+manifest = {
+    "schema_version": "3.7.0",
+    "generated_at_utc": datetime.datetime.now(datetime.UTC).isoformat(),
+    "builder_base_image": "python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf",
+    "sqlite_omitted_postgresql_only": True,
+    "copied_libraries": entries,
+}
+(pathlib.Path("/stage/dirs/etc/morphix/copied_libs_manifest.json")).write_text(
+    json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+)
+print("STAGED_COPIED_LIBS:", [e["debian_package"] + "@" + e["version"] for e in entries])
+PY
+RUN chown -R 65532:65532 /stage/dirs/var/lib/morphix /stage/dirs/app /stage/dirs/etc/morphix
+
+
+FROM gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/morphix-venv/bin:/usr/local/bin:/usr/bin:/bin" \
+    LD_LIBRARY_PATH="/usr/local/lib:/usr/lib/x86_64-linux-gnu" \
+    MORPHIX_STORAGE=/var/lib/morphix/storage \
+    MORPHIX_DEVICE=cpu
+
+COPY --from=builder /stage/lib/ /usr/lib/x86_64-linux-gnu/
+COPY --from=builder /stage/dpkg-status/ /var/lib/dpkg/status.d/
+COPY --from=builder /usr/local/bin/python3.11 /usr/local/bin/python3.11
+COPY --from=builder /usr/local/bin/python3 /usr/local/bin/python3
+COPY --from=builder /usr/local/bin/python /usr/local/bin/python
+COPY --from=builder /usr/local/lib/libpython3.11.so* /usr/local/lib/
+COPY --from=builder /usr/local/lib/python3.11 /usr/local/lib/python3.11
+COPY --from=builder --chown=65532:65532 /stage/dirs/var/lib/morphix /var/lib/morphix
+COPY --from=builder --chown=65532:65532 /stage/dirs/etc/morphix /etc/morphix
+COPY --from=builder --chown=65532:65532 /opt/morphix-venv /opt/morphix-venv
+
+WORKDIR /app/backend
+COPY --chown=65532:65532 backend/app ./app
+COPY --chown=65532:65532 backend/models/manifest.json ./models/manifest.json
+COPY --chown=65532:65532 backend/media_backup.py ./media_backup.py
+COPY --chown=65532:65532 backend/distributed_backup.py ./distributed_backup.py
+
+USER 65532:65532
+# Build-time verification (no shell in Distroless — exec form only!):
+# 1. Confirm zero shell, zero libsqlite3/sqlite3, zero libuuid files in image.
+# 2. Confirm every copied library in /etc/morphix/copied_libs_manifest.json matches exact SHA-256 & dpkg status.
+# 3. Confirm every PostgreSQL staging API, worker, CV, crypto, and backup module imports cleanly.
+RUN ["/opt/morphix-venv/bin/python", "-c", "import glob, hashlib, json, os, pathlib, uuid, ctypes, bz2, lzma, xml.parsers.expat, cv2, av, mediapipe, onnxruntime, cryptography, psycopg, redis, boto3, app.main, app.worker, app.database, app.db_adapter, app.admin, app.migrate_pg, distributed_backup, media_backup; assert not os.path.exists('/bin/sh'); assert not glob.glob('/usr/lib/x86_64-linux-gnu/*sqlite*'); assert not glob.glob('/usr/lib/x86_64-linux-gnu/*libuuid*'); assert not glob.glob('/usr/local/lib/python3.11/lib-dynload/*sqlite*'); assert not glob.glob('/usr/local/lib/python3.11/lib-dynload/*uuid*'); assert hasattr(cv2, 'FaceDetectorYN'); assert len(str(uuid.uuid4())) == 36; m = json.loads(pathlib.Path('/etc/morphix/copied_libs_manifest.json').read_text()); assert len(m['copied_libraries']) == 3; [exec('assert hashlib.sha256(pathlib.Path(e[\"installed_path\"]).read_bytes()).hexdigest() == e[\"sha256\"] and os.path.isfile(e[\"dpkg_status_file\"])') for e in m['copied_libraries']]; print('MORPHIX_DISTROLESS_RUNTIME_OK MORPHIX_DISTROLESS_PG_ONLY_OK', [e['debian_package'] + '@' + e['version'] for e in m['copied_libraries']])"]
+
+EXPOSE 8000
+ENTRYPOINT ["/opt/morphix-venv/bin/python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]

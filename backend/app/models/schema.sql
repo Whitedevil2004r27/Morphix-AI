@@ -140,3 +140,47 @@ CREATE TABLE IF NOT EXISTS source_frames(
  detection_id TEXT NOT NULL REFERENCES detection_jobs(id) ON DELETE CASCADE,frame_index INTEGER NOT NULL,
  pts INTEGER,source_index INTEGER NOT NULL,PRIMARY KEY(detection_id,frame_index)
 );
+
+CREATE TABLE IF NOT EXISTS exports(
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES generation_jobs(id) ON DELETE CASCADE,
+ project_name TEXT NOT NULL, options TEXT NOT NULL, details TEXT NOT NULL,
+ state TEXT NOT NULL, frames_done INTEGER NOT NULL DEFAULT 0,
+ elapsed_ms REAL NOT NULL DEFAULT 0, error TEXT, cancel INTEGER NOT NULL DEFAULT 0,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS exports_history ON exports(owner,created_at);
+CREATE INDEX IF NOT EXISTS exports_job ON exports(job_id);
+CREATE TABLE IF NOT EXISTS export_events(
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT, export_id TEXT NOT NULL REFERENCES exports(id) ON DELETE CASCADE,
+ state TEXT NOT NULL, frames_done INTEGER NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS export_events_page ON export_events(export_id,sequence);
+
+CREATE TABLE IF NOT EXISTS workspace_retention(owner TEXT PRIMARY KEY,hours INTEGER NOT NULL CHECK(hours BETWEEN 1 AND 8760));
+
+-- Keep requested job overrides separate from the project state at submission.
+CREATE TABLE IF NOT EXISTS generation_inputs(
+ job_id TEXT PRIMARY KEY REFERENCES generation_jobs(id) ON DELETE CASCADE,
+ settings TEXT NOT NULL CHECK(json_valid(settings))
+);
+CREATE INDEX IF NOT EXISTS generation_event_lookup ON generation_events(job_id,sequence);
+CREATE INDEX IF NOT EXISTS detection_event_lookup ON detection_events(detection_id,sequence);
+
+CREATE INDEX IF NOT EXISTS project_permissions ON consent_records(project_id,owner);
+CREATE INDEX IF NOT EXISTS media_permissions ON consent_records(media_id,owner);
+CREATE INDEX IF NOT EXISTS generation_project ON generation_jobs(project_id,created_at);
+CREATE INDEX IF NOT EXISTS detection_video ON detection_jobs(video_id,owner);
+-- A revoked grant cannot be restored by changing the project back.
+CREATE TABLE IF NOT EXISTS generation_grants(
+ job_id TEXT PRIMARY KEY REFERENCES generation_jobs(id) ON DELETE CASCADE,
+ grant_id TEXT REFERENCES consent_records(id) ON DELETE SET NULL,
+ attested_at TEXT
+);
+-- Preserve existing projects without inventing fresh attestations during upgrade.
+INSERT OR IGNORE INTO generation_grants(job_id,grant_id,attested_at)
+ SELECT j.id,(SELECT id FROM consent_records WHERE project_id=j.project_id AND owner=j.owner ORDER BY created_at DESC LIMIT 1),NULL
+ FROM generation_jobs j;
+CREATE TABLE IF NOT EXISTS export_grants(
+ export_id TEXT PRIMARY KEY REFERENCES exports(id) ON DELETE CASCADE,
+ attested_at TEXT NOT NULL
+);

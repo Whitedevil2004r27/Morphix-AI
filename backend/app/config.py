@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+VERSION = "1.0.0"
+EDITION = "Local Research Preview"
+
 BASE = Path(__file__).resolve().parents[1]
 LOCAL = Path(os.getenv("LOCALAPPDATA", str(Path.home() / ".local/share")))
 
@@ -14,13 +17,60 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BASE / ".env", env_prefix="MORPHIX_", extra="ignore"
     )
+    deployment_profile: Literal["local", "public"] = "local"
     storage: Path = LOCAL / "MorphixAI" / "storage"
     origins: list[str] = [
         f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (5173, 5174, 4173, 8000)
     ]
+    allowed_hosts: list[str] = ["127.0.0.1", "localhost", "[::1]"]
+    trusted_proxies: list[str] = []
+
     retention_hours: int = Field(168, ge=1, le=8760)
+    session_ttl_hours: int = Field(168, ge=1, le=8760)
+    strict_sessions: bool = False
+    session_cookie_enabled: bool = False
+    session_cookie_name: str = "morphix_ws"
+    session_cookie_secure: bool = False
+    session_cookie_samesite: Literal["lax", "strict"] = "strict"
+
     video_limit: int = Field(500 * 1024**2, ge=1, le=500 * 1024**2)
     reference_limit: int = Field(20 * 1024**2, ge=1, le=20 * 1024**2)
+    max_video_duration_seconds: int = Field(7200, ge=1, le=7200)
+
+    workspace_storage_quota_bytes: int = Field(2 * 1024**3, ge=0)
+    workspace_max_projects: int = Field(100, ge=0)
+    workspace_max_media: int = Field(200, ge=0)
+    workspace_max_active_jobs: int = Field(2, ge=1, le=16)
+
+    rate_limit_enabled: bool = True
+    rate_limit_backend: Literal["memory", "redis"] = "memory"
+    redis_url: str | None = None
+    rate_limit_fail_closed: bool = True
+    rate_limit_requests_per_min: int = Field(600, ge=0)
+    rate_limit_uploads_per_min: int = Field(60, ge=0)
+    rate_limit_jobs_per_min: int = Field(60, ge=0)
+    rate_limit_sessions_per_min: int = Field(60, ge=0)
+
+    database_url: str | None = None
+    db_pool_min_size: int = Field(1, ge=1, le=20)
+    db_pool_max_size: int = Field(10, ge=1, le=100)
+    db_statement_timeout_ms: int = Field(10000, ge=1000, le=120000)
+    storage_backend: Literal["local", "s3"] = "local"
+    s3_bucket: str | None = None
+    s3_endpoint_url: str | None = None
+    s3_prefix: str = "morphix-private"
+    s3_acl: Literal["private"] | None = None
+    s3_sse: Literal["AES256", "aws:kms"] | None = "AES256"
+    worker_mode: Literal["inline", "external"] = "inline"
+
+    public_ai_enabled: bool = False
+    deployment_config_id: str = ""
+    authorization_scope: str = ""
+    deployment_approved: bool = False
+    production_config_verified: bool = False
+    public_release_authorization: str | None = None
+    abuse_reporting_enabled: bool = True
+
     detection_device: Literal["auto", "cpu", "cuda", "dml"] = "cpu"
     device: Literal["auto", "dml", "cuda", "cpu"] = "auto"
 
@@ -28,16 +78,44 @@ class Settings(BaseSettings):
     def restrict(self):
         for origin in self.origins:
             u = urlsplit(origin)
+            valid_scheme = ("https",) if self.deployment_profile == "public" else ("http", "https")
+            local_only = self.deployment_profile == "local"
             if (
-                u.hostname not in ("localhost", "127.0.0.1")
-                or u.scheme not in ("http", "https")
-                or u.username
+                (local_only and u.hostname not in ("localhost", "127.0.0.1"))
+                or not u.hostname
+                or u.scheme not in valid_scheme
+                or u.username is not None
+                or u.password is not None
+                or u.port == 0
+                or origin != f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
                 or u.path
                 or u.query
                 or u.fragment
             ):
-                raise ValueError("Use explicit loopback origins")
+                msg = (
+                    "Use explicit HTTPS origins for public profile"
+                    if self.deployment_profile == "public"
+                    else "Use explicit loopback origins"
+                )
+                raise ValueError(msg)
+        if self.deployment_profile == "public":
+            if not self.strict_sessions:
+                raise ValueError("Public profile requires strict_sessions=True")
+            if self.session_cookie_enabled and not self.session_cookie_secure:
+                raise ValueError("Public profile requires session_cookie_secure=True")
+            if not self.allowed_hosts:
+                raise ValueError("Public profile requires explicit allowed_hosts")
+        if self.rate_limit_backend == "redis" and not self.redis_url:
+            raise ValueError("rate_limit_backend='redis' requires MORPHIX_REDIS_URL")
+        if self.storage_backend == "s3" and not self.s3_bucket:
+            raise ValueError("storage_backend='s3' requires MORPHIX_S3_BUCKET")
+        if str(self.storage).startswith(("\\\\", "//")):
+            raise ValueError("Use local storage")
         self.storage = self.storage.resolve()
-        if self.storage.is_relative_to(BASE.parent):
+        if (
+            self.storage.parent == self.storage
+            or self.storage.is_relative_to(BASE.parent)
+            or BASE.parent.is_relative_to(self.storage)
+        ):
             raise ValueError("Private storage must be outside the web root")
         return self

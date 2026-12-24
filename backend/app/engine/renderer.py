@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import math
+import queue
+import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
@@ -18,7 +21,7 @@ from .blender import FaceBlender, TemporalStabilizer
 from .detector import DetectedFace, MediaPipeLandmarker, YuNetDetector
 from .device import nvidia_telemetry
 from .quality import Quality
-from .swapper import GhostFaceSwapper, ReferenceIdentity, keypoints_from_face
+from .swapper import GhostFaceSwapper, ReferenceIdentity, SimSwap512, keypoints_from_face
 from .tracker import _bbox_iou, _cosine_distance, _frame_histogram
 from .video import iter_video_frames, probe_video
 
@@ -56,6 +59,9 @@ class RenderStats:
     peak_rss_bytes: int
     peak_gpu_used_mib: int | None
     restoration_rejected: int = 0
+    windows: list = field(default_factory=list)
+    skipped_ranges: list = field(default_factory=list)
+    gpu_samples: list = field(default_factory=list)
 
 
 def _draw_disclosure_badge(frame_bgr: np.ndarray) -> None:
@@ -248,6 +254,24 @@ def _mux_audio_stream(
             right = min(stop, last_end) if stop is not None else last_end
             if right <= left:
                 return
+            # Preserve late audio and internal gaps without allocating a whole silent track.
+            left = max(left, start + written_samples)
+            if right <= left:
+                return
+            while written_samples < left - start:
+                if should_cancel and should_cancel():
+                    raise CancelledError()
+                gap = min(4096, left - start - written_samples)
+                quiet = av.AudioFrame.from_ndarray(
+                    np.zeros((len(frame.layout.channels), gap), np.float32),
+                    format="fltp",
+                    layout=layout,
+                )
+                quiet.sample_rate = sample_rate
+                quiet.time_base = Fraction(1, sample_rate)
+                quiet.pts = written_samples
+                out_container.mux(out_audio.encode(quiet))
+                written_samples += gap
             samples = frame.to_ndarray()[:, left - pos : right - pos].copy(order="C")
             clipped = av.AudioFrame.from_ndarray(samples, format="fltp", layout=layout)
             clipped.sample_rate = sample_rate
@@ -274,7 +298,7 @@ def _mux_audio_stream(
     except CancelledError:
         raise
     except Exception as exc:
-        return False, f"Audio preservation failed ({type(exc).__name__}): {str(exc)[:120]}"
+        return False, f"Audio preservation failed ({type(exc).__name__})."
 
 
 def render_video_replacement(
@@ -297,6 +321,10 @@ def render_video_replacement(
     info = probe_video(video_path)
     trim_start = max(0.0, float(start_sec or 0.0))
     trim_end = min(info.duration, float(end_sec)) if end_sec is not None else info.duration
+    with av.open(str(video_path)) as source:
+        video = source.streams.video[0]
+        if video.duration and video.time_base:
+            trim_end = min(trim_end, float(video.duration * video.time_base))
     if trim_end <= trim_start:
         raise ValueError("Empty trim interval")
 
@@ -333,6 +361,8 @@ def render_video_replacement(
         "landmarks_ms": 0.0,
         "temporal_ms": 0.0,
         "restoration_ms": 0.0,
+        "identity_check_ms": 0.0,
+        "finalize_ms": 0.0,
         "occlusion_ms": 0.0,
         "audio_ms": 0.0,
         "telemetry_ms": 0.0,
@@ -346,6 +376,7 @@ def render_video_replacement(
     frames_processed = 0
     replaced_frames = 0
     skipped_frames = 0
+    skipped_ranges = []
     uncertain_frames = 0
     scene_cuts = 0
     prev_hist = prev_small = None
@@ -355,11 +386,65 @@ def render_video_replacement(
     audio_note: str | None = None
 
     tmp_output = output_path.with_suffix(".part.mp4")
+    if tmp_output.is_symlink() or tmp_output.resolve() != tmp_output.absolute():
+        raise ValueError("Unsafe temporary file.")
     tmp_output.unlink(missing_ok=True)
     t_total_start = time.perf_counter()
+    announced = set()
+    windows = []
+    baseline = timings.copy()
+    last_window = t_total_start
+    last_frame = 0
+
+    def sample_window():
+        nonlocal last_window, baseline, last_frame
+        if last_frame == frames_processed or len(windows) >= 128:
+            return
+        stamp = time.perf_counter()
+        windows.append(
+            dict(
+                end=frames_processed,
+                fps=round((frames_processed - last_frame) / (stamp - last_window), 2),
+                ms_per_frame={
+                    k: round((v - baseline[k]) / (frames_processed - last_frame), 3)
+                    for k, v in timings.items()
+                },
+            )
+        )
+        last_window, baseline, last_frame = stamp, timings.copy(), frames_processed
+
+    gpu_samples = []
+
+    def sample_gpu(frame_index):
+        nonlocal peak_gpu_mib
+        start = time.perf_counter()
+        devices = nvidia_telemetry()
+        if devices and devices[0].get("used_mib") is not None:
+            peak_gpu_mib = max(peak_gpu_mib or 0, devices[0]["used_mib"])
+            if len(devices) == 1 and len(gpu_samples) < 64:
+                gpu_samples.append(
+                    dict(
+                        frame=frame_index,
+                        clock_mhz=devices[0].get("clock_mhz"),
+                        utilization_pct=devices[0].get("utilization_pct"),
+                    )
+                )
+        timings["telemetry_ms"] += (time.perf_counter() - start) * 1000
+
+    def phase(label):
+        if on_progress and label not in announced:
+            announced.add(label)
+            on_progress(
+                "decoding" if not frames_processed else "rendering",
+                frames_processed,
+                max(est_frames, frames_processed),
+                label,
+            )
 
     try:
         with (
+            ThreadPoolExecutor(max_workers=1) as monitor,
+            ThreadPoolExecutor(max_workers=1) as lm_pool,
             av.open(str(video_path)) as in_c,
             av.open(
                 str(tmp_output),
@@ -374,6 +459,7 @@ def render_video_replacement(
             fps_frac = Fraction(info.fps).limit_denominator(1001)
             codec_name = "libx264" if "libx264" in av.codecs_available else "mpeg4"
             out_vid = out_c.add_stream(codec_name, rate=fps_frac)
+            out_vid.thread_count = 2
             out_vid.width = out_w
             out_vid.height = out_h
             out_vid.pix_fmt = "yuv420p"
@@ -393,7 +479,22 @@ def render_video_replacement(
                 try:
                     in_a = in_c.streams.audio[0]
                     audio_rate = int(in_a.rate or 44100)
-                    audio_layout = in_a.layout.name if in_a.layout else "stereo"
+                    if audio_rate not in (
+                        8000,
+                        11025,
+                        12000,
+                        16000,
+                        22050,
+                        24000,
+                        32000,
+                        44100,
+                        48000,
+                        64000,
+                        88200,
+                        96000,
+                    ):
+                        audio_rate = 48000
+                    audio_layout = "mono" if in_a.channels == 1 else "stereo"
                     out_audio = out_c.add_stream("aac", rate=audio_rate)
                     out_audio.layout = audio_layout
                     out_audio.bit_rate = 128000
@@ -408,102 +509,262 @@ def render_video_replacement(
             if on_progress:
                 on_progress("decoding", 0, est_frames, "Decoding video stream")
 
-            last_telemetry = -math.inf
-            t_dec0 = time.perf_counter()
-            for decoded in iter_video_frames(
-                video_path, start=trim_start, end=trim_end, should_cancel=should_cancel
-            ):
-                timings["decode_ms"] += (time.perf_counter() - t_dec0) * 1000.0
-                ts = decoded.timestamp
-                bgr = decoded.bgr
-                if bgr.shape[1] != out_w or bgr.shape[0] != out_h:
-                    bgr = bgr[:out_h, :out_w]
+            # Bounded 2-frame decode+detect prefetch and bounded 2-frame H.264 encode pipeline
+            # keep peak RAM strictly bounded while overlapping CPU stages with DirectML GPU inference.
+            prefetch_q: queue.Queue = queue.Queue(maxsize=2)
+            encode_q: queue.Queue = queue.Queue(maxsize=2)
+            stop_prefetch = threading.Event()
+            prefetch_err: list[BaseException] = []
+            encode_err: list[BaseException] = []
 
-                # Scene-cut check resets temporal smoothing cleanly
-                t_track = time.perf_counter()
-                hist = _frame_histogram(bgr)
-                small = cv2.resize(bgr, (32, 24), interpolation=cv2.INTER_AREA)
-                if prev_hist is not None and (
-                    0.5 * float(np.abs(hist - prev_hist).sum()) >= 0.55
-                    or np.mean(cv2.absdiff(small, prev_small)) > 44
-                ):
-                    scene_cuts += 1
-                    stabilizer.reset()
-                    last_track_boxes.clear()
-                    last_track_apps.clear()
-                prev_hist, prev_small = hist, small
+            def _prefetch_worker():
+                try:
+                    t_d0 = time.perf_counter()
+                    for decoded in iter_video_frames(
+                        video_path,
+                        start=trim_start,
+                        end=trim_end,
+                        should_cancel=lambda: (
+                            stop_prefetch.is_set() or bool(should_cancel and should_cancel())
+                        ),
+                    ):
+                        dec_ms = (time.perf_counter() - t_d0) * 1000.0
+                        if stop_prefetch.is_set():
+                            break
+                        bgr_f = decoded.bgr
+                        if bgr_f.shape[1] != out_w or bgr_f.shape[0] != out_h:
+                            bgr_f = bgr_f[:out_h, :out_w]
+                        t_tr0 = time.perf_counter()
+                        hist_f = _frame_histogram(bgr_f)
+                        small_f = cv2.resize(bgr_f, (32, 24), interpolation=cv2.INTER_AREA)
+                        tr_ms = (time.perf_counter() - t_tr0) * 1000.0
+                        t_det0 = time.perf_counter()
+                        dets_f = detector.detect(bgr_f)
+                        det_ms = (time.perf_counter() - t_det0) * 1000.0
+                        item = (
+                            decoded.timestamp,
+                            bgr_f,
+                            hist_f,
+                            small_f,
+                            dets_f,
+                            dec_ms,
+                            tr_ms,
+                            det_ms,
+                        )
+                        while not stop_prefetch.is_set():
+                            try:
+                                prefetch_q.put(item, timeout=0.1)
+                                break
+                            except queue.Full:
+                                if should_cancel and should_cancel():
+                                    stop_prefetch.set()
+                                    break
+                        t_d0 = time.perf_counter()
+                except BaseException as exc:
+                    prefetch_err.append(exc)
+                finally:
+                    while True:
+                        try:
+                            prefetch_q.put(None, timeout=0.1)
+                            break
+                        except queue.Full:
+                            if stop_prefetch.is_set():
+                                try:
+                                    prefetch_q.get_nowait()
+                                except queue.Empty:
+                                    pass
 
-                # 1. Detect faces in current frame
-                t0 = time.perf_counter()
-                timings["track_ms"] += (t0 - t_track) * 1000
-                detections = detector.detect(bgr)
-                timings["detect_ms"] += (time.perf_counter() - t0) * 1000.0
-
-                t_track = time.perf_counter()
-                matched, unc_delta = _match_detections_to_targets(
-                    detections,
-                    track_hints,
-                    ts,
-                    out_w,
-                    out_h,
-                    last_track_boxes,
-                    last_track_apps,
-                )
-                uncertain_frames += int(unc_delta > 0)
-                if unc_delta:
-                    stabilizer.reset()
-                    last_track_apps.clear()
-                    last_track_boxes.clear()
-                active = {m[0] for m in matched}
-                for tid in track_hints.keys() - active:
-                    stabilizer.reset(tid)
-                    last_track_apps.pop(tid, None)
-                    last_track_boxes.pop(tid, None)
-                timings["track_ms"] += (time.perf_counter() - t_track) * 1000
-
-                frame_replaced = False
-                working = bgr
-                for tid, face, _unc in matched:
-                    identity = identities.get(tid)
-                    if identity is None:
+            def enqueue(item):
+                # A failed consumer cannot drain a full queue, even during shutdown.
+                while not encode_err:
+                    try:
+                        encode_q.put(item, timeout=0.1)
+                        return
+                    except queue.Full:
                         continue
-                    t_a0 = time.perf_counter()
-                    raw_kps = keypoints_from_face(face)
-                    t_smooth = time.perf_counter()
-                    smooth_kps = stabilizer.smooth_keypoints(
-                        tid,
-                        raw_kps,
-                        frame_index=frames_processed,
-                        confidence=face.confidence,
-                        motion_consistency=motion_consistency,
-                    )
-                    t_align = time.perf_counter()
-                    timings["temporal_ms"] += (t_align - t_smooth) * 1000
-                    aligned = swapper.align_target(bgr, smooth_kps)
-                    timings["align_ms"] += (
-                        time.perf_counter() - t_align + t_smooth - t_a0
-                    ) * 1000
-                    t_mesh = time.perf_counter()
-                    oval_pts = grouped = None
-                    if aligned is not None and landmarker is not None:
-                        grouped, _, _ = landmarker.enrich_face(bgr, face)
-                        if (
-                            grouped
-                            and "face_oval" in grouped
-                            and len(grouped["face_oval"]) >= 12
-                        ):
-                            oval_pts = np.array(
-                                [
-                                    [pt[0] * out_w, pt[1] * out_h]
-                                    for pt in grouped["face_oval"]
-                                ],
-                                dtype=np.float32,
-                            )
-                    timings["landmarks_ms"] += (time.perf_counter() - t_mesh) * 1000.0
+                if item is not None:
+                    raise encode_err[0]
 
-                    if aligned is None or (
-                        landmarker is not None
-                        and (
+            def _encode_worker():
+                try:
+                    while True:
+                        item = encode_q.get()
+                        if item is None:
+                            break
+                        frame_arr, pts_val = item
+                        if callable(frame_arr):
+                            start_warp = time.perf_counter()
+                            frame_arr = frame_arr()
+                            timings["blend_ms"] += (time.perf_counter() - start_warp) * 1000
+                        _draw_disclosure_badge(frame_arr)
+                        t_e0 = time.perf_counter()
+                        out_vf = av.VideoFrame.from_ndarray(frame_arr, format="bgr24")
+                        out_vf.pts = pts_val
+                        out_vf.time_base = out_vid.time_base
+                        for pkt in out_vid.encode(out_vf):
+                            out_c.mux(pkt)
+                        timings["encode_ms"] += (time.perf_counter() - t_e0) * 1000.0
+                except BaseException as exc:
+                    encode_err.append(exc)
+
+            prefetch_thread = threading.Thread(target=_prefetch_worker, daemon=True)
+            encode_thread = threading.Thread(target=_encode_worker, daemon=True)
+            prefetch_thread.start()
+            encode_thread.start()
+
+            def prepare_landmarks(frame, detected, crop, track, overlap):
+                # No concurrent access to the stabilizer: the render loop joins
+                # this future before blending, resetting or advancing the track.
+                points, _, _ = landmarker.enrich_face(frame, detected)
+                if not points or len(points.get("face_oval", ())) < 12:
+                    return None, None, None
+                oval = np.array(
+                    [[pt[0] * out_w, pt[1] * out_h] for pt in points["face_oval"]],
+                    dtype=np.float32,
+                )
+                prepared = None
+                if overlap:
+                    prepared = blender.prepare_masks(
+                        frame,
+                        crop,
+                        oval,
+                        points,
+                        landmarker.expressions,
+                        edge_blending,
+                        flicker_reduction,
+                        quality,
+                        stabilizer,
+                        track,
+                        timings,
+                    )
+                return points, oval, prepared
+
+            last_telemetry = -math.inf
+            try:
+                while True:
+                    if should_cancel and should_cancel():
+                        raise CancelledError("Cancelled during video processing")
+                    if encode_err:
+                        raise encode_err[0]
+                    pkg = prefetch_q.get()
+                    if pkg is None:
+                        if prefetch_err:
+                            raise prefetch_err[0]
+                        break
+                    ts, bgr, hist, small, detections, dec_ms, pre_tr_ms, det_ms = pkg
+                    timings["decode_ms"] += dec_ms
+                    timings["track_ms"] += pre_tr_ms
+                    phase("Detecting faces")
+                    timings["detect_ms"] += det_ms
+
+                    # Scene-cut check resets temporal smoothing cleanly
+                    t_track = time.perf_counter()
+                    if prev_hist is not None and (
+                        0.5 * float(np.abs(hist - prev_hist).sum()) >= 0.55
+                        or np.mean(cv2.absdiff(small, prev_small)) > 44
+                    ):
+                        scene_cuts += 1
+                        stabilizer.reset()
+                        last_track_boxes.clear()
+                        last_track_apps.clear()
+                    prev_hist, prev_small = hist, small
+
+                    phase("Tracking selected faces")
+                    matched, unc_delta = _match_detections_to_targets(
+                        detections,
+                        track_hints,
+                        ts,
+                        out_w,
+                        out_h,
+                        last_track_boxes,
+                        last_track_apps,
+                    )
+                    uncertain_frames += int(unc_delta > 0)
+                    if unc_delta:
+                        stabilizer.reset()
+                        last_track_apps.clear()
+                        last_track_boxes.clear()
+                    active = {m[0] for m in matched}
+                    for tid in track_hints.keys() - active:
+                        stabilizer.reset(tid)
+                        last_track_apps.pop(tid, None)
+                        last_track_boxes.pop(tid, None)
+                    timings["track_ms"] += (time.perf_counter() - t_track) * 1000
+
+                    frame_replaced = False
+                    working = bgr
+                    single_match = len(matched) == 1
+                    for tid, face, _unc in matched:
+                        identity = identities.get(tid)
+                        if identity is None:
+                            continue
+                        t_a0 = time.perf_counter()
+                        raw_kps = keypoints_from_face(face)
+                        t_smooth = time.perf_counter()
+                        smooth_kps = stabilizer.smooth_keypoints(
+                            tid,
+                            raw_kps,
+                            frame_index=frames_processed,
+                            confidence=face.confidence,
+                            motion_consistency=motion_consistency,
+                        )
+                        t_align = time.perf_counter()
+                        timings["temporal_ms"] += (t_align - t_smooth) * 1000
+                        overlap = (
+                            landmarker is not None
+                            and isinstance(swapper, SimSwap512)
+                            and swapper.active_device == "dml"
+                        )
+                        aligned = (
+                            swapper.align_proxy(bgr, smooth_kps)
+                            if overlap
+                            else swapper.align_target(bgr, smooth_kps)
+                        )
+                        timings["align_ms"] += (
+                            time.perf_counter() - t_align + t_smooth - t_a0
+                        ) * 1000
+                        if aligned is None:
+                            stabilizer.reset(tid)
+                            if not unc_delta:
+                                uncertain_frames += 1
+                                unc_delta = 1
+                            continue
+
+                        # Overlap CPU MediaPipe landmark extraction with GPU DirectML face replacement
+                        lm_future = None
+                        t_mesh = time.perf_counter()
+                        if landmarker is not None:
+                            lm_future = lm_pool.submit(
+                                prepare_landmarks,
+                                bgr,
+                                face,
+                                aligned,
+                                tid,
+                                overlap,
+                            )
+                        if overlap:
+                            native_start = time.perf_counter()
+                            aligned = swapper.with_native_crop(bgr, aligned)
+                            timings["align_ms"] += (time.perf_counter() - native_start) * 1000
+
+                        t_s0 = time.perf_counter()
+                        phase("Replacing faces")
+                        swapped_256 = swapper.swap_aligned(
+                            aligned, identity, identity_strength=identity_strength
+                        )
+                        timings["swap_ms"] += (time.perf_counter() - t_s0) * 1000.0
+
+                        oval_pts = grouped = prepared = None
+                        if lm_future is not None:
+                            t_lm_wait = time.perf_counter()
+                            grouped, oval_pts, prepared = lm_future.result()
+                            timings["landmarks_ms"] += (
+                                time.perf_counter() - t_lm_wait
+                            ) * 1000.0
+                        else:
+                            timings["landmarks_ms"] += (time.perf_counter() - t_mesh) * 1000.0
+
+                        if landmarker is not None and (
                             oval_pts is None
                             or (
                                 face.pose
@@ -512,120 +773,128 @@ def render_video_replacement(
                                     or abs(face.pose.get("pitch", 0)) > 45
                                 )
                             )
-                        )
-                    ):
-                        stabilizer.reset(tid)
-                        if not unc_delta:
-                            uncertain_frames += 1
-                            unc_delta = 1
-                        continue
-
-                    t_s0 = time.perf_counter()
-                    swapped_256 = swapper.swap_aligned(
-                        aligned, identity, identity_strength=identity_strength
-                    )
-                    timings["swap_ms"] += (time.perf_counter() - t_s0) * 1000.0
-
-                    nested = ("mask_ms", "occlusion_ms", "restoration_ms", "temporal_ms")
-                    mask_before = sum(timings[k] for k in nested)
-                    t_b0 = time.perf_counter()
-                    previous = working
-                    working = blender.composite(
-                        working,
-                        swapped_256,
-                        aligned,
-                        edge_blending=edge_blending,
-                        skin_tone_blending=skin_tone_blending,
-                        lighting_correction=lighting_correction,
-                        flicker_reduction=flicker_reduction,
-                        oval_points_full=oval_pts,
-                        exclude_boxes=tuple(f.bbox for f in detections if f is not face),
-                        landmarks=grouped,
-                        expressions=landmarker.expressions if landmarker else {},
-                        expression_preservation=float(
-                            settings.get("expression_preservation", 0.95)
-                        ),
-                        detail=float(settings.get("facial_detail_enhancement", 0.55)),
-                        timings=timings,
-                        quality=quality,
-                        counters=counters,
-                        score=lambda crop, ref=identity: swapper.reference_similarity(
-                            crop, ref
-                        ),
-                        stabilizer=stabilizer,
-                        track_id=tid,
-                        frame_index=frames_processed,
-                    )
-                    timings["blend_ms"] += (time.perf_counter() - t_b0) * 1000.0 - (
-                        sum(timings[k] for k in nested) - mask_before
-                    )
-                    if working is previous:
-                        stabilizer.reset(tid)
-                        if not unc_delta:
-                            uncertain_frames += 1
-                            unc_delta = 1
-                        continue
-                    frame_replaced = True
-
-                if frame_replaced:
-                    replaced_frames += 1
-                else:
-                    skipped_frames += 1
-
-                # Visible mandatory AI-generated content disclosure
-                if working is bgr:
-                    working = bgr.copy()
-                _draw_disclosure_badge(working)
-
-                # Encode frame with exact VFR-safe monotonic timestamp
-                t_e0 = time.perf_counter()
-                out_vf = av.VideoFrame.from_ndarray(working, format="bgr24")
-                rel_ts = max(0.0, ts - trim_start)
-                pts = int(round(rel_ts * 90000.0))
-                if pts <= last_pts:
-                    pts = last_pts + max(1, int(round(90000.0 / max(1.0, info.fps))))
-                last_pts = pts
-                out_vf.pts = pts
-                out_vf.time_base = out_vid.time_base
-                for pkt in out_vid.encode(out_vf):
-                    out_c.mux(pkt)
-                timings["encode_ms"] += (time.perf_counter() - t_e0) * 1000.0
-
-                frames_processed += 1
-                rss = proc.memory_info().rss
-                if rss > peak_rss:
-                    peak_rss = rss
-                if frames_processed % 120 == 0:
-                    import shutil
-
-                    if shutil.disk_usage(output_path.parent).free < 128 * 1024**2:
-                        raise ValueError("Insufficient free space to finish generation.")
-                if (
-                    swapper.active_device != "cpu"
-                    and time.perf_counter() - last_telemetry >= 10
-                ):
-                    last_telemetry = time.perf_counter()
-                    g_info = nvidia_telemetry()
-                    timings["telemetry_ms"] += (time.perf_counter() - last_telemetry) * 1000
-                    if g_info:
-                        used_mib = g_info[0].get("used_mib")
-                        if used_mib is not None and (
-                            peak_gpu_mib is None or used_mib > peak_gpu_mib
                         ):
-                            peak_gpu_mib = used_mib
+                            stabilizer.reset(tid)
+                            if not unc_delta:
+                                uncertain_frames += 1
+                                unc_delta = 1
+                            continue
 
-                if on_progress and (frames_processed == 1 or frames_processed % 4 == 0):
-                    stage = "replacing_faces" if frame_replaced else "blending"
-                    on_progress(
-                        stage,
-                        frames_processed,
-                        max(est_frames, frames_processed),
-                        f"Processed {frames_processed} of ~{max(est_frames, frames_processed)} frames - {skipped_frames} skipped",
-                    )
-                t_dec0 = time.perf_counter()
+                        nested = (
+                            "identity_check_ms",
+                            "mask_ms",
+                            "occlusion_ms",
+                            "restoration_ms",
+                            "temporal_ms",
+                        )
+                        mask_before = sum(timings[k] for k in nested)
+                        t_b0 = time.perf_counter()
+                        previous = working
+                        phase("Enhancing facial detail and blending")
+                        working = blender.composite(
+                            working,
+                            swapped_256,
+                            aligned,
+                            edge_blending=edge_blending,
+                            skin_tone_blending=skin_tone_blending,
+                            lighting_correction=lighting_correction,
+                            flicker_reduction=flicker_reduction,
+                            oval_points_full=oval_pts,
+                            exclude_boxes=tuple(f.bbox for f in detections if f is not face),
+                            landmarks=grouped,
+                            expressions=landmarker.expressions if landmarker else {},
+                            expression_preservation=float(
+                                settings.get("expression_preservation", 0.95)
+                            ),
+                            detail=float(settings.get("facial_detail_enhancement", 0.55)),
+                            timings=timings,
+                            quality=quality,
+                            counters=counters,
+                            score=lambda crop, ref=identity: swapper.reference_similarity(
+                                crop, ref
+                            ),
+                            stabilizer=stabilizer,
+                            track_id=tid,
+                            frame_index=frames_processed,
+                            in_place=single_match,
+                            defer_warp=single_match,
+                            prepared=prepared,
+                        )
+                        timings["blend_ms"] += (time.perf_counter() - t_b0) * 1000.0 - (
+                            sum(timings[k] for k in nested) - mask_before
+                        )
+                        if working is previous:
+                            stabilizer.reset(tid)
+                            if not unc_delta:
+                                uncertain_frames += 1
+                                unc_delta = 1
+                            continue
+                        frame_replaced = True
+
+                    if frame_replaced:
+                        replaced_frames += 1
+                    else:
+                        skipped_frames += 1
+                        if skipped_ranges and skipped_ranges[-1][1] is None:
+                            skipped_ranges[-1][2] += 1
+                        elif len(skipped_ranges) < 1024:
+                            skipped_ranges.append([ts, None, 1])
+                    if frame_replaced and skipped_ranges and skipped_ranges[-1][1] is None:
+                        skipped_ranges[-1][1] = ts
+
+                    # Give the encoder an owned frame for the mandatory badge.
+                    if working is bgr and not single_match:
+                        working = bgr.copy()
+
+                    # Enqueue frame for bounded async H.264 encode with exact VFR-safe monotonic PTS
+                    phase("Encoding H.264")
+                    rel_ts = max(0.0, ts - trim_start)
+                    pts = int(round(rel_ts * 90000.0))
+                    if pts <= last_pts:
+                        pts = last_pts + max(1, int(round(90000.0 / max(1.0, info.fps))))
+                    last_pts = pts
+                    enqueue((working, pts))
+
+                    frames_processed += 1
+                    if frames_processed == 1 or frames_processed % 12 == 0:
+                        peak_rss = max(peak_rss, proc.memory_info().rss)
+                    if frames_processed % 120 == 0:
+                        sample_window()
+                        import shutil
+
+                        if shutil.disk_usage(output_path.parent).free < 128 * 1024**2:
+                            raise ValueError("Insufficient free space to finish generation.")
+                    if (
+                        swapper.active_device != "cpu"
+                        and time.perf_counter() - last_telemetry >= 10
+                    ):
+                        last_telemetry = time.perf_counter()
+                        monitor.submit(sample_gpu, frames_processed)
+
+                    if on_progress and (frames_processed == 1 or frames_processed % 4 == 0):
+                        stage = "replacing_faces" if frame_replaced else "blending"
+                        on_progress(
+                            stage,
+                            frames_processed,
+                            max(est_frames, frames_processed),
+                            f"Processed {frames_processed} of ~{max(est_frames, frames_processed)} frames - {skipped_frames} skipped",
+                        )
+            finally:
+                stop_prefetch.set()
+                try:
+                    while True:
+                        prefetch_q.get_nowait()
+                except queue.Empty:
+                    pass
+                prefetch_thread.join(timeout=5.0)
+                enqueue(None)
+                encode_thread.join()
+            if encode_err:
+                raise encode_err[0]
 
             if should_cancel and should_cancel():
                 raise CancelledError("Cancelled during video processing")
+            sample_window()
             # Flush video encoder
             if on_progress:
                 on_progress(
@@ -641,6 +910,7 @@ def render_video_replacement(
 
             # Preserve original audio stream cleanly in a fresh input handle so seek starts at 0
             if out_audio is not None:
+                phase("Processing audio")
                 t_audio = time.perf_counter()
                 with av.open(str(video_path)) as audio_in:
                     audio_preserved, audio_note = _mux_audio_stream(
@@ -655,6 +925,7 @@ def render_video_replacement(
                     )
                 timings["audio_ms"] += (time.perf_counter() - t_audio) * 1000
 
+        final_start = time.perf_counter()
         if should_cancel and should_cancel():
             raise CancelledError("Cancelled before finalizing output")
 
@@ -674,9 +945,26 @@ def render_video_replacement(
             )
         out_info = probe_video(tmp_output)
         with av.open(str(tmp_output)) as check_c:
-            check_frame = next(check_c.decode(check_c.streams.video[0]), None)
-            if check_frame is None:
-                raise RuntimeError("Generated video has no decodable frames")
+            from .export import COMMENT, badge_template, check_badge
+
+            if check_c.metadata.get("comment") != COMMENT:
+                raise ValueError("Missing AI disclosure")
+            template = badge_template(
+                dict(source_size=(out_w, out_h), width=out_w, height=out_h)
+            )
+            check_c.streams.video[0].thread_count = 2
+            previous = -math.inf
+            count = 0
+            for frame in check_c.decode(video=0):
+                if should_cancel and should_cancel():
+                    raise CancelledError("Cancelled during validation")
+                if frame.is_corrupt or frame.pts is None or frame.time <= previous:
+                    raise ValueError("Invalid generated frame")
+                check_badge(frame, template)
+                previous = frame.time
+                count += 1
+            if not count or count != frames_processed:
+                raise ValueError("Incomplete generated output")
             has_out_audio = bool(check_c.streams.audio)
             if preserve_audio and has_source_audio and not has_out_audio:
                 raise ValueError("Encoded audio is missing")
@@ -688,6 +976,7 @@ def render_video_replacement(
             raise CancelledError("Cancelled during validation")
 
         tmp_output.replace(output_path)
+        timings["finalize_ms"] = (time.perf_counter() - final_start) * 1000
         size_bytes = output_path.stat().st_size
         timings["total_ms"] = round((time.perf_counter() - t_total_start) * 1000.0, 2)
         for k in list(timings):
@@ -698,6 +987,7 @@ def render_video_replacement(
             frames_processed=frames_processed,
             replaced_frames=replaced_frames,
             skipped_frames=skipped_frames,
+            skipped_ranges=skipped_ranges,
             uncertain_frames=uncertain_frames,
             scene_cuts=scene_cuts,
             audio_preserved=audio_preserved,
@@ -710,10 +1000,14 @@ def render_video_replacement(
             execution_provider=swapper.active_provider,
             fallback_reason=swapper.fallback_reason,
             timing_ms=timings,
+            windows=windows,
             peak_rss_bytes=peak_rss,
             peak_gpu_used_mib=peak_gpu_mib,
+            gpu_samples=gpu_samples,
             **counters,
         )
     except BaseException:
         tmp_output.unlink(missing_ok=True)
         raise
+    finally:
+        swapper.release_input()

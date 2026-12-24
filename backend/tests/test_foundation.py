@@ -81,7 +81,7 @@ def test_startup(client):
     assert "identity_strength" in caps["supported_transform_fields"]
     assert caps["cpu"] and caps["disk_free_bytes"] > 0
     assert client.get("/docs").status_code == 200
-    assert len(client.get("/openapi.json").json()["paths"]) == 19
+    assert len(client.get("/openapi.json").json()["paths"]) == 27
 
 
 def test_access(client):
@@ -262,12 +262,12 @@ def test_jobs(client):
         )
 
 
-def test_unavailable(client):
+def test_missing_export_and_consent(client):
     mid = str(uuid4())
-    for value, code in ((False, 403), (True, 501)):
+    for value, code in ((False, 403), (True, 404)):
         r = client.post(API + "/exports", json={"job_id": mid, "consent": value})
         assert r.status_code == code
-    assert client.get(API + "/exports/" + mid).status_code == 501
+    assert client.get(API + "/exports/" + mid).status_code == 404
 
 
 def test_shared_copy(client):
@@ -344,3 +344,299 @@ def test_explicit_defaults(client):
         "flicker_reduction": True,
     }
     assert result["output"]["ai_generated_label"] is True
+
+
+@pytest.mark.parametrize("hours", [0, -1, 169, True, "12"])
+def test_retention_bounds(client, hours):
+    assert client.put(API + "/workspace", json={"hours": hours}).status_code == 422
+
+
+def test_workspace_preferences_and_clock(client):
+    from datetime import datetime
+
+    url = API + "/workspace"
+    assert client.get(url).json()["jobs"] == []
+    assert client.put(url, json={"hours": 12}).status_code == 200
+    assert client.get(url, headers=OTHER).json()["hours"] == 168
+    video = uploaded(client, clip("mp4"), "video")
+    assert (
+        datetime.fromisoformat(video["expires_at"])
+        - datetime.fromisoformat(video["created_at"])
+    ).total_seconds() == pytest.approx(43200, abs=1)
+    clock = API + "/media/" + video["id"] + "?clock=true"
+    assert client.get(clock, headers=OTHER).status_code == 404
+    assert client.get(clock).json() == pytest.approx([i / 24 for i in range(12)], abs=1e-6)
+    assert client.get(url).json()["bytes"] == video["size"]
+    assert client.get(url, headers=OTHER).json()["bytes"] == 0
+    assert client.post(url + "/cleanup").status_code == 200
+    assert client.get(clock).status_code == 200
+
+
+def test_workspace_history(client):
+    video = uploaded(client, SAMPLE.read_bytes(), "video")
+    url = API + "/detections"
+    payload = {"video_id": video["id"], "consent": False}
+    assert client.post(url, json=payload).status_code == 403
+    result = client.post(url, json={**payload, "consent": True}).json()
+    jobs = client.get(API + "/workspace").json()["jobs"]
+    assert jobs[0]["id"] == result["id"] and "owner" not in jobs[0]
+    assert client.get(API + "/workspace", headers=OTHER).json()["jobs"] == []
+    assert client.post(url + "/" + result["id"] + "/cancel").is_success
+
+
+def test_server_snapshot_edit_and_duplicate(client):
+    source = project(client)
+    url = API + "/projects/" + source["id"]
+    assert client.patch(url, json={"name": "Renamed"}).is_success
+    p = client.get(url).json()
+    assert p["name"] == "Renamed"
+    copy = {
+        k: p[k] for k in ("video_id", "name", "assignments", "settings", "output", "consent")
+    }
+    assert client.post(API + "/projects", json={**copy, "consent": False}).status_code == 403
+    other = client.post(API + "/projects", json=copy).json()
+    assert other["id"] != source["id"]
+    assert client.delete(url).is_success
+    assert (
+        client.get(API + "/projects/" + other["id"]).json()["video_id"] == source["video_id"]
+    )
+
+
+def test_queue_and_diagnostics(client):
+    from threading import Event
+
+    cfg = client.app.state
+    assert cfg.detection_runner._executor is cfg.generation_runner.executor
+    caps = client.get(API + "/system/capabilities").json()
+    assert caps["disk_free_bytes"] > 0 and caps["ram_bytes"] >= caps["available_ram_bytes"] > 0
+    assert "CPUExecutionProvider" in caps["execution_providers"]
+    assert all("path" not in model for model in caps["models"].values())
+    hold = Event()
+    worker = cfg.generation_runner.executor.submit(hold.wait, 20)
+    try:
+        video = uploaded(client, SAMPLE.read_bytes(), "video")
+        for _ in range(6):
+            queued = client.post(
+                API + "/detections", json={"video_id": video["id"], "consent": True}
+            ).json()
+            assert queued["state"] == "queued"
+            url = API + "/detections/" + queued["id"] + "/cancel"
+            assert client.post(url, headers=OTHER).status_code == 404
+            assert client.post(url).json()["state"] == "cancelled"
+        jobs = client.get(API + "/workspace").json()["jobs"]
+        assert len(jobs) == 6 and all(item["state"] == "cancelled" for item in jobs)
+    finally:
+        hold.set()
+        worker.result()
+
+
+def test_render_error_redaction():
+    from app.engine.swapper import SwapperError
+    from app.services.job_service import render_error
+
+    for exc in [
+        SwapperError("model_verification_failed", "private/secret"),
+        ValueError("private/secret"),
+        FileNotFoundError("private/secret"),
+        MemoryError("private/secret"),
+        OSError(28, "private/secret"),
+    ]:
+        assert "secret" not in render_error(exc)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:99999",
+        "https://@localhost",
+        "http://localhost:0",
+        "https://localhost/path",
+        "http://example.org",
+    ],
+)
+def test_invalid_local_origin(tmp_path, origin):
+    with pytest.raises(ValueError):
+        Settings(storage=tmp_path, origins=[origin])
+
+
+def test_local_docs_and_origin(client):
+    assert "https://" not in client.get("/docs").text
+    assert client.get(API + "/health").json()["version"] == "1.0.0"
+    for host in ["bad@localhost", "localhost:8000/path", "localhost.localdomain"]:
+        assert client.get(API + "/health", headers={"Host": host}).status_code == 403
+    r = client.options(
+        API + "/projects",
+        headers={"Origin": "https://other.example", "Access-Control-Request-Method": "POST"},
+    )
+    assert r.status_code == 403 and "access-control-allow-origin" not in r.headers
+
+
+@pytest.mark.parametrize("body", [b" " * 65537, iter([b"x" * 40000, b"x" * 40000])])
+def test_limit_json(client, body):
+    assert (
+        client.post(
+            API + "/projects", content=body, headers={"Content-Type": "application/json"}
+        ).status_code
+        == 413
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../x.png", "C:\\private\\portrait.exe", "x.jpg:stream", "..\\x.mp4", "x.webp.exe"],
+)
+def test_discard_untrusted_names(client, tmp_path, name):
+    def send(data):
+        return client.post(
+            API + "/media?kind=reference",
+            headers={"X-Consent": "true"},
+            files={"file": (name, data, "image/png")},
+        )
+
+    assert send(b"not an image").status_code == 415
+    r = send(picture())
+    assert r.status_code == 415 and name not in r.text
+    r = post(client, picture())
+    assert r.status_code == 201 and "outside.exe" not in r.text
+    assert [p.name for p in (tmp_path / "references").iterdir()] == [r.json()["id"]]
+    assert not list((tmp_path / "temporary").iterdir())
+
+
+def test_scoped_reset(client, tmp_path):
+    p = project(client)
+    other = client.post(API + "/projects", headers=OTHER, json={"name": "preserve"}).json()
+
+    def reset(value):
+        return client.request("DELETE", API + "/workspace", json={"confirm": value})
+
+    assert reset("bad").status_code == 422
+    assert client.get(API + "/projects/" + p["id"]).is_success
+    assert reset("RESET").is_success
+    assert client.get(API + "/projects/" + p["id"]).status_code == 404
+    assert client.get(API + "/projects/" + other["id"], headers=OTHER).is_success
+    assert client.get(API + "/workspace").json()["bytes"] == 0
+    assert not list((tmp_path / "uploads").iterdir())
+
+
+def test_revoke_then_reassign(client, tmp_path):
+    from fastapi import HTTPException
+
+    from app.database import now, uid
+    from app.services.project_service import require_grant
+
+    cfg = client.app.state.cfg
+    p = project(client)
+    url = API + "/projects/" + p["id"]
+    jid = uid()
+    with db(cfg, True) as c:
+        c.execute(
+            """INSERT INTO generation_jobs(id,owner,project_id,video_id,detection_id,state,assignments_json,settings_json,created_at,updated_at)
+        VALUES(?,?,?,?,?,'queued','[]','{}',?,?)""",
+            (jid, workspace(KEY), p["id"], p["video_id"], uid(), now(), now()),
+        )
+        c.execute(
+            "INSERT INTO generation_grants SELECT ?,id,? FROM consent_records WHERE project_id=?",
+            (jid, now(), p["id"]),
+        )
+        require_grant(c, workspace(KEY), jid)
+    assert (
+        client.request("DELETE", API + "/workspace", json={"confirm": "RESET"}).status_code
+        == 409
+    )
+    assert client.post(API + "/jobs/" + jid + "/cancel", headers=OTHER).status_code == 404
+    assert (
+        client.post(
+            API + "/jobs", headers=OTHER, json=dict(project_id=p["id"], consent=True)
+        ).status_code
+        == 404
+    )
+    assert client.patch(url, json=dict(assignments=[], consent=True)).is_success
+    assert client.patch(url, json=dict(assignments=p["assignments"], consent=True)).is_success
+    with db(cfg) as c, pytest.raises(HTTPException):
+        require_grant(c, workspace(KEY), jid)
+    partial = tmp_path / "outputs" / (jid + ".part.mp4")
+    partial.write_bytes(b"incomplete")
+    client.app.state.generation_runner.recover(cfg)
+    assert client.get(API + "/jobs/" + jid).json()["state"] == "failed"
+    assert not partial.exists()
+    assert client.delete(API + "/media/" + p["video_id"]).is_success
+    assert client.get(API + "/jobs/" + jid).status_code == 404
+
+
+def test_backup_recovery(client, tmp_path):
+    from app.database import initialize
+    from metadata_backup import recover, snapshot
+
+    cfg = client.app.state.cfg
+    p = project(client)
+    token = snapshot(cfg)
+    restored = recover(cfg, token)
+    assert restored != tmp_path
+    with db(Settings(storage=restored)) as c:
+        from app.database import CURRENT_SCHEMA_VERSION
+
+        assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION
+        assert not c.execute("PRAGMA foreign_key_check").fetchall()
+        assert c.execute("SELECT id FROM projects").fetchone()[0] == p["id"]
+    with pytest.raises(ValueError):
+        recover(cfg, "../other")
+    with db(cfg, True) as c:
+        c.execute("PRAGMA user_version=100")
+    with pytest.raises(ValueError):
+        initialize(cfg)
+    assert client.get(API + "/projects/" + p["id"]).is_success
+
+
+def test_draining(client):
+    client.app.state.draining = True
+    assert client.post(API + "/projects", json={}).status_code == 503
+    assert client.get(API + "/workspace").is_success
+
+
+def test_safe_system_summary(client):
+    for url in ("/health", "/system/capabilities"):
+        report = client.get(API + url).text
+        for private in (
+            KEY,
+            "assignments_json",
+            "landmarks_json",
+            "embedding",
+            workspace(KEY),
+            str(client.app.state.cfg.storage),
+        ):
+            assert private not in report
+
+
+def test_stale_output_cleanup(client, tmp_path):
+    orphan = tmp_path / "outputs" / (str(uuid4()) + ".part.mp4")
+    unknown = tmp_path / "outputs" / "unmanaged.mp4"
+    for path in (orphan, unknown):
+        path.write_bytes(b"incomplete")
+    sweep(client.app.state.cfg)
+    assert not orphan.exists() and unknown.exists()
+
+
+def test_extension_and_validation_privacy(client):
+    r = client.post(
+        API + "/media?kind=reference",
+        headers={"X-Consent": "true"},
+        files={"file": ("face.jpg", picture(), "image/jpeg")},
+    )
+    assert r.status_code == 415
+    r = client.post(API + "/projects", json={"private-field": "secret"})
+    assert r.status_code == 422 and "private-field" not in r.text and "secret" not in r.text
+
+
+def test_concurrent_snapshots(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def create(i):
+        result = client.post(API + "/projects", json={"name": f"local {i}"})
+        assert result.status_code == 201
+        return result.json()["id"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = set(pool.map(create, range(8)))
+    assert len(ids) == 8 and ids == {r["id"] for r in client.get(API + "/projects").json()}
+    assert not client.get(API + "/projects", headers=OTHER).json()

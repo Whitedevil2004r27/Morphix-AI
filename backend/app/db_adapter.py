@@ -1,0 +1,365 @@
+"""Dialect-aware database connection adapter supporting SQLite (default) and PostgreSQL 16.
+
+SQLite remains the default, zero-dependency local database (Schema 31).
+PostgreSQL runtime support activates automatically when `MORPHIX_DATABASE_URL` uses a
+`postgresql://` or `postgres://` DSN and `psycopg` + `psycopg_pool` are installed.
+Credentials are never logged or exposed in error messages.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+
+def detect_dialect(database_url: str | None) -> str:
+    if not database_url:
+        return "sqlite"
+    scheme = urlsplit(database_url).scheme.lower()
+    if scheme in ("postgresql", "postgres"):
+        return "postgresql"
+    if scheme == "sqlite":
+        return "sqlite"
+    raise ValueError(f"Unsupported database scheme: {scheme or 'empty'}")
+
+
+def redact_dsn(database_url: str | None) -> str:
+    """Return a log-safe representation of a database URL with password stripped."""
+    if not database_url:
+        return "sqlite:///<local-private-storage>/metadata.sqlite3"
+    u = urlsplit(database_url)
+    host = u.hostname or "localhost"
+    port = f":{u.port}" if u.port else ""
+    user = f"{u.username}:***@" if u.username else ""
+    return f"{u.scheme}://{user}{host}{port}{u.path}"
+
+
+def translate_qmark_to_pyformat(sql: str) -> str:
+    """Translate `?` placeholders outside single-quoted literals to PostgreSQL `%s`."""
+    out: list[str] = []
+    in_single = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def validate_postgres_dsn(dsn: str, *, require_tls: bool = False) -> dict:
+    """Validate PostgreSQL DSN syntax, least-privilege expectations, and TLS settings."""
+    u = urlsplit(dsn)
+    if u.scheme.lower() not in ("postgresql", "postgres") or not u.hostname:
+        raise ValueError("Invalid PostgreSQL DSN: require postgresql://user:pass@host:port/db")
+    if not u.path or u.path == "/":
+        raise ValueError("PostgreSQL DSN must specify a database name")
+    query_lower = (u.query or "").lower()
+    sslmode_match = re.search(r"(?:^|&)sslmode=([a-z-]+)", query_lower)
+    sslmode = sslmode_match.group(1) if sslmode_match else None
+    if require_tls and sslmode not in ("require", "verify-ca", "verify-full"):
+        raise ValueError(
+            "Public PostgreSQL deployment requires sslmode=verify-full (or require/verify-ca)"
+        )
+    return {
+        "dialect": "postgresql",
+        "host": u.hostname,
+        "port": u.port or 5432,
+        "database": u.path.lstrip("/"),
+        "sslmode": sslmode or "unspecified",
+        "redacted_dsn": redact_dsn(dsn),
+    }
+
+
+def _normalize_pg_value(val):
+    if isinstance(val, UUID):
+        return str(val)
+    if isinstance(val, datetime):
+        return val.isoformat()
+    if isinstance(val, (dict, list)):
+        return json.dumps(val)
+    return val
+
+
+class CompatRow:
+    """sqlite3.Row-compatible mapping+sequence row returned by PostgresCompatCursor."""
+
+    __slots__ = ("_keys", "_values", "_map")
+
+    def __init__(self, columns: tuple[str, ...], raw_values: tuple):
+        self._keys = columns
+        self._values = tuple(_normalize_pg_value(v) for v in raw_values)
+        self._map = dict(zip(columns, self._values, strict=True))
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return self._map[key]
+
+    def __contains__(self, key) -> bool:
+        return key in self._map
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def keys(self) -> tuple[str, ...]:
+        return self._keys
+
+    def get(self, key, default=None):
+        return self._map.get(key, default)
+
+    def items(self):
+        return self._map.items()
+
+
+class PostgresCompatCursor:
+    """Cursor wrapper exposing sqlite3.Cursor-compatible `.fetchone()`, `.fetchall()`, `.rowcount`."""
+
+    def __init__(self, cur):
+        self._cur = cur
+        self.rowcount = cur.rowcount
+
+    def _columns(self) -> tuple[str, ...]:
+        desc = self._cur.description
+        return tuple(d.name for d in desc) if desc else ()
+
+    def fetchone(self) -> CompatRow | None:
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        return CompatRow(self._columns(), row)
+
+    def fetchall(self) -> list[CompatRow]:
+        cols = self._columns()
+        return [CompatRow(cols, r) for r in self._cur.fetchall()]
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class PostgresCompatConn:
+    """Connection wrapper providing SQLite-parity `execute`/`executemany` on PostgreSQL."""
+
+    dialect = "postgresql"
+
+    def __init__(self, raw_conn):
+        self._conn = raw_conn
+
+    def execute(self, sql: str, params=()) -> PostgresCompatCursor:
+        pg_sql = translate_qmark_to_pyformat(sql)
+        cur = self._conn.cursor()
+        if params:
+            cur.execute(pg_sql, params)
+        else:
+            cur.execute(pg_sql)
+        return PostgresCompatCursor(cur)
+
+    def executemany(self, sql: str, seq_of_params) -> PostgresCompatCursor:
+        pg_sql = translate_qmark_to_pyformat(sql)
+        cur = self._conn.cursor()
+        cur.executemany(pg_sql, list(seq_of_params))
+        return PostgresCompatCursor(cur)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+
+class PostgresConnectionPool:
+    """Thin wrapper around optional `psycopg_pool.ConnectionPool` with statement timeouts."""
+
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        min_size: int = 1,
+        max_size: int = 10,
+        statement_timeout_ms: int = 10000,
+        require_tls: bool = False,
+    ):
+        self.info = validate_postgres_dsn(dsn, require_tls=require_tls)
+        try:
+            import psycopg  # type: ignore[import-not-found]
+            from psycopg_pool import ConnectionPool  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "PostgreSQL runtime requires optional 'psycopg[binary]' and 'psycopg-pool' packages."
+            ) from exc
+        self._psycopg = psycopg
+        self._pool = ConnectionPool(
+            conninfo=dsn,
+            min_size=min_size,
+            max_size=max_size,
+            open=True,
+            check=ConnectionPool.check_connection,
+            kwargs={
+                "connect_timeout": 5,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+                "options": f"-c statement_timeout={int(statement_timeout_ms)} -c timezone=UTC",
+            },
+        )
+
+    @contextmanager
+    def connection(self, *, write: bool = False):
+        with self._pool.connection() as conn:
+            try:
+                if not write:
+                    conn.execute("SET TRANSACTION READ ONLY")
+                yield PostgresCompatConn(conn)
+                conn.commit()
+            except BaseException:
+                if not getattr(conn, "closed", False):
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                raise
+
+    def stats(self) -> dict:
+        return self._pool.get_stats()
+
+    def close(self) -> None:
+        self._pool.close()
+
+
+_POOL_LOCK = threading.Lock()
+_POOLS: dict[tuple[str, int, int, int, bool], PostgresConnectionPool] = {}
+
+
+def get_postgres_pool(cfg) -> PostgresConnectionPool:
+    """Return a cached PostgreSQL connection pool for `cfg`."""
+    require_tls = cfg.deployment_profile == "public"
+    key = (
+        str(cfg.database_url),
+        int(cfg.db_pool_min_size),
+        int(cfg.db_pool_max_size),
+        int(cfg.db_statement_timeout_ms),
+        require_tls,
+    )
+    with _POOL_LOCK:
+        pool = _POOLS.get(key)
+        if pool is None:
+            pool = PostgresConnectionPool(
+                cfg.database_url,
+                min_size=cfg.db_pool_min_size,
+                max_size=cfg.db_pool_max_size,
+                statement_timeout_ms=cfg.db_statement_timeout_ms,
+                require_tls=require_tls,
+            )
+            _POOLS[key] = pool
+        return pool
+
+
+def close_postgres_pools() -> None:
+    with _POOL_LOCK:
+        for pool in _POOLS.values():
+            try:
+                pool.close()
+            except Exception:
+                pass
+        _POOLS.clear()
+
+
+def pg_initialize(cfg) -> None:
+    """Ensure PostgreSQL Schema 31 tables exist (apply DDL if missing and permitted)."""
+    pool = get_postgres_pool(cfg)
+    with pool.connection(write=False) as conn:
+        exists = conn.execute(
+            "SELECT to_regclass('public.workspaces') AS tbl"
+        ).fetchone()
+    if exists and exists["tbl"]:
+        return
+    ddl = Path(__file__).with_name("models").joinpath("postgres_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    with pool.connection(write=True) as conn:
+        conn._conn.execute(ddl)
+
+
+def pg_check_integrity(cfg) -> dict:
+    """Verify PostgreSQL Schema 31 tables, grant integrity, and disclosure invariant."""
+    from .database import CURRENT_SCHEMA_VERSION
+
+    pool = get_postgres_pool(cfg)
+    with pool.connection(write=False) as conn:
+        tables = [
+            r["table_name"]
+            for r in conn.execute(
+                """SELECT table_name FROM information_schema.tables
+                   WHERE table_schema='public' AND table_type='BASE TABLE'
+                   ORDER BY table_name"""
+            ).fetchall()
+        ]
+        orphan_grants = int(
+            conn.execute(
+                """SELECT COUNT(*) FROM generation_grants g
+                   LEFT JOIN generation_jobs j ON j.id=g.job_id WHERE j.id IS NULL"""
+            ).fetchone()[0]
+        )
+        invalid_disclosure = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM export_configs WHERE (settings->>'ai_generated_label')::boolean IS NOT TRUE"
+            ).fetchone()[0]
+        )
+    ok = len(tables) >= 32 and orphan_grants == 0 and invalid_disclosure == 0
+    return {
+        "ok": ok,
+        "dialect": "postgresql",
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "table_count": len(tables),
+        "orphan_grants": orphan_grants,
+        "invalid_disclosure": invalid_disclosure,
+        "pool_stats": pool.stats(),
+    }
+
+
+class DatabaseAdapter:
+    """Unified database entrypoint defaulting to SQLite Schema 31."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.dialect = detect_dialect(cfg.database_url)
+        self._pg_pool: PostgresConnectionPool | None = None
+        if self.dialect == "postgresql":
+            self._pg_pool = get_postgres_pool(cfg)
+
+    @contextmanager
+    def session(self, *, write: bool = False):
+        if self.dialect == "postgresql":
+            assert self._pg_pool is not None
+            with self._pg_pool.connection(write=write) as conn:
+                yield conn
+        else:
+            from .database import db as sqlite_db
+
+            with sqlite_db(self.cfg, write=write) as conn:
+                yield conn
+
+    def close(self) -> None:
+        if self._pg_pool is not None:
+            close_postgres_pools()
+            self._pg_pool = None

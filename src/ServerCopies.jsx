@@ -1,8 +1,16 @@
 import React, { useState, useEffect, useRef } from "react";
 import { health } from "./api/client";
-import { deleteProject, listProjects, restore, snapshot } from "./api/projects";
+import {
+  createProject,
+  getProject,
+  patchProject,
+  deleteProject,
+  listProjects,
+  restore,
+  snapshot,
+} from "./api/projects";
 
-export function CopyAction({ p, modal, stages, done }) {
+export function CopyAction({ p, modal, done }) {
   const [info, set] = useState(null),
     [status, state] = useState("Checking local API…"),
     [busy, wait] = useState(false),
@@ -36,7 +44,6 @@ export function CopyAction({ p, modal, stages, done }) {
       wait(false);
     }
   }
-  const detected = Array.isArray(p.tracks) && p.tracks.length > 0;
   const generated = Boolean(p.generatedJob?.state === "completed");
   return (
     <div className="progress">
@@ -55,20 +62,10 @@ export function CopyAction({ p, modal, stages, done }) {
             ? "Video analysis, face detection, tracking, and portrait validation run locally. AI face replacement requires verified replacement models."
             : "These stages are planned. Local API is currently offline."}
       </p>
-      {stages.map((s, i) => (
-        <div
-          key={s}
-          className={generated || (detected && i < 4) ? "active" : ""}
-        >
-          0{i + 1}　{s}
-          {generated || (detected && i < 4) ? " ✓" : ""}
-        </div>
-      ))}
       {info && !saved && (
         <p>
-          Save a separate copy of the video, assigned portraits and settings to
-          this computer’s local API. Media expires after {info.retention_hours}{" "}
-          hours. Project metadata remains until deleted.
+          This saves a server project snapshot and shares uploaded files. Their
+          existing expiry stays in effect. Delete snapshots in My Projects.
         </p>
       )}
       <p role="status">{status}</p>
@@ -86,10 +83,10 @@ export function CopyAction({ p, modal, stages, done }) {
           disabled={busy}
           onClick={() => {
             modal(null);
-            done();
+            if (generated) done();
           }}
         >
-          Configure export
+          {generated ? "Configure export" : "Back to editing"}
         </button>
       </div>
     </div>
@@ -138,6 +135,78 @@ export function ServerCopies({ edit, modal }) {
       busy(false);
     }
   }
+  function manage(item, duplicate) {
+    modal(
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const name = e.currentTarget.elements.name.value.trim();
+          if (!name) return;
+          const permission = e.currentTarget.elements.authorized?.checked;
+          const c = new AbortController();
+          control.current = c;
+          modal(null);
+          busy(true);
+          try {
+            if (duplicate) {
+              const {
+                data: { video_id, assignments, start, end, settings, output },
+              } = await getProject(item.id, c.signal);
+              const { data } = await createProject(
+                {
+                  name,
+                  video_id,
+                  assignments,
+                  start,
+                  end,
+                  settings,
+                  output,
+                  consent: permission === true,
+                },
+                c.signal,
+              );
+              list((prev) => [data, ...prev]);
+            } else {
+              const { data } = await patchProject(item.id, { name }, c.signal);
+              list((prev) => [data, ...prev.filter((x) => x.id !== item.id)]);
+            }
+            state(
+              duplicate
+                ? "Snapshot duplicated. Uploaded media is shared."
+                : "Snapshot renamed.",
+            );
+          } catch (err) {
+            if (!c.signal.aborted) state(err.message);
+          } finally {
+            busy(false);
+          }
+        }}
+      >
+        <h3>{duplicate ? "Duplicate" : "Rename"} server project</h3>
+        <label>
+          Project title{" "}
+          <input
+            required
+            name="name"
+            maxLength="80"
+            defaultValue={
+              duplicate ? item.name.slice(0, 74) + " copy" : item.name
+            }
+          />
+        </label>
+        {duplicate && (
+          <label className="consent">
+            <input required type="checkbox" name="authorized" />I have
+            permission to reuse this video and assigned portraits. Copies share
+            files and expiry.
+          </label>
+        )}
+        <button className="primary">
+          {duplicate ? "Create copy" : "Save name"}
+        </button>
+      </form>,
+    );
+  }
   function confirm(item, remove) {
     modal(
       <div className="confirm">
@@ -146,8 +215,8 @@ export function ServerCopies({ edit, modal }) {
         </h3>
         <p>
           {remove
-            ? "This removes the server copy and its unshared media. Browser drafts stay intact."
-            : "This opens a new unsaved draft and replaces any unsaved work in the editor."}
+            ? "This deletes the snapshot, its renders, export history and unshared uploads. Browser drafts keep local files but may need fresh analysis."
+            : "This opens a new browser draft with permission cleared. Settings and trim autosave locally."}
         </p>
         <button
           className={remove ? "danger" : "primary"}
@@ -161,6 +230,10 @@ export function ServerCopies({ edit, modal }) {
   return (
     <section>
       <h3>Local server copies</h3>
+      <p>
+        Server project snapshots share uploaded files. Browser drafts and server
+        copies are managed separately.
+      </p>
       <p role="status">{status}</p>
       {working && (
         <button onClick={() => control.current?.abort()}>Cancel request</button>
@@ -174,7 +247,7 @@ export function ServerCopies({ edit, modal }) {
           <span style={{ overflowWrap: "anywhere" }}>
             {item.name}
             <br />
-            <small>{new Date(item.created_at).toLocaleString()}</small>
+            <small>{new Date(item.updated_at).toLocaleString()}</small>
           </span>
           <div className="row">
             <button
@@ -182,6 +255,15 @@ export function ServerCopies({ edit, modal }) {
               onClick={() => confirm(item, false)}
             >
               Open
+            </button>
+            <button disabled={working} onClick={() => manage(item, false)}>
+              Rename
+            </button>
+            <button
+              disabled={working || !item.video_id}
+              onClick={() => manage(item, true)}
+            >
+              Duplicate
             </button>
             <button disabled={working} onClick={() => confirm(item, true)}>
               Delete

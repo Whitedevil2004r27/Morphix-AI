@@ -1,4 +1,5 @@
 import { getDetection, getTrackThumbnail } from "./detection";
+import { getJob } from "./jobs";
 import { request } from "./client";
 import { upload, deleteMedia, metadata, downloadMedia } from "./media";
 
@@ -18,6 +19,7 @@ export const deleteProject = (id, signal) =>
   request("/projects/" + encodeURIComponent(id), { method: "DELETE", signal });
 
 export const SETTING_FIELDS = {
+  "Face model": ["replacement_model", "ghost_1_256"],
   "Identity strength": ["identity_strength", 85],
   "Expression preservation": ["expression_preservation", 95],
   "Skin tone blending": ["skin_tone_blending", 70],
@@ -81,9 +83,7 @@ export async function snapshot(p, signal, { reuseUploaded = false } = {}) {
       const serverRefIds = p.serverRefIds || {};
       const selected = p.multiple
         ? p.tracks.map((t) => t.track_id).filter((id) => refsByTrack[id])
-        : [p.activeTrackId || p.tracks[0]?.track_id].filter(
-            (id) => id && refsByTrack[id],
-          );
+        : [p.activeTrackId].filter((id) => id && refsByTrack[id]);
       for (const trackId of selected) {
         const refId =
           (reuseUploaded || p.detectionId) && serverRefIds[trackId]
@@ -106,7 +106,7 @@ export async function snapshot(p, signal, { reuseUploaded = false } = {}) {
         end: p.end,
         consent: p.consent,
         settings: mapSettingsToBackend(p.settings),
-        output: mapOutputToBackend(p.output),
+        output: { ...mapOutputToBackend(p.output), preserve_audio: true },
       },
       signal,
     );
@@ -159,6 +159,10 @@ export async function restore(id, signal) {
   }
   return {
     id: crypto.randomUUID(),
+    serverProjectId: id,
+    generatedJob: p.master_id ? (await getJob(p.master_id, signal)).data : null,
+    generatedStart: p.start,
+    sourceFps: m.fps,
     name: p.name,
     video: await file(p.video_id),
     refs,

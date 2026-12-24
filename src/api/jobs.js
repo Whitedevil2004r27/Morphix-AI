@@ -22,6 +22,11 @@ export const cancel = (id, reason = "user_requested", signal) =>
     signal,
   });
 
+export const checkPreview = (id, signal) =>
+  request("/jobs/" + encodeURIComponent(id) + "/output?access_only=true", {
+    signal,
+  });
+
 export const downloadOutput = (id, signal) =>
   request("/jobs/" + encodeURIComponent(id) + "/output", {
     signal,

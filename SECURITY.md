@@ -1,21 +1,22 @@
-# Security Policy
+# Security boundary and responsible use
 
-## Supported Versions
+Morphix AI v1.0.0 Local Research Preview is for a trusted local account. Keep both listeners on 127.0.0.1. Do not publish, forward, proxy or expose the application on a LAN. Never run multiple workers on the same data directory. The launcher disables forwarded headers and access logs and serves only the production build. Use the exact Studio origin. Other local sites, privileged browser extensions and local malware remain outside this trust boundary.
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## Authorization and integrity
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+- Health, capability status, the static API guide and the schema are readable on loopback. They disclose software and hardware information. The project, workspace, media, detection, generation and delivery APIs require an anonymous 256-bit workspace key (`X-Workspace-Key` or optional `HttpOnly`/`SameSite`/`Secure` cookie with `X-CSRF-Token`). SQLite stores only its SHA-256 digest (`owner`) alongside sliding expiration and revocation timestamps (`workspaces` table, Schema 29). Possession grants control of the anonymous workspace with no user account or remote recovery service. See [docs/ANONYMOUS_SESSIONS.md](docs/ANONYMOUS_SESSIONS.md).
+- Configurable per-IP and per-workspace sliding-window rate limits, per-workspace storage/project/media/active-job quotas, and video duration ceilings protect resources from abuse. Rate limiting alone does not stop determined abuse.
+- Response headers include strict `Content-Security-Policy`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, and `Strict-Transport-Security` in the `public` profile.
+- `POST /api/v1/reports` provides a privacy-minimized abuse intake channel (`python -m app.admin reports`, `triage-report`, `suspend-workspace`, `revoke-workspace`).
+- `MORPHIX_DEPLOYMENT_PROFILE=public` enforces HTTPS origins, explicit `allowed_hosts`, `strict_sessions=True`, `Secure` cookies when enabled, minimized `/health` responses (and `403` on `/system/capabilities`), fail-closed `RedisRateLimiter` when configured, and fails closed (`503`) on AI routes via `public_release_eligibility()` even if `MORPHIX_PUBLIC_AI_ENABLED=true` while any required model lacks cleared public-service rights. See [docs/PUBLIC_DEPLOYMENT.md](docs/PUBLIC_DEPLOYMENT.md) and [docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md).
+- Owner filters, bound query values and composite foreign keys limit object access. Sorting and table choices are internal constants. Project and media permissions cover different records. Generation binds to a project grant. Replacing the grant revokes old job associations, even if prior assignments are restored. Export and preview check current media, selection, project, detection, trim, settings and expiry. Reusing an existing export requires another authorized request. Save or regenerate after a material edit.
+- The browser checks names and supported media types and sends an opaque name. The server discards client names. Typed filenames are checked against supported suffixes and decoded content. Legacy opaque binary submissions are identified by decoding even with misleading labels. Storage uses generated UUID names only. Limits apply to body sizes, decoded dimensions, frame counts, upload slots and queues. Untrusted codecs are still native code. Use controlled inputs.
+- A completed master carries an integrity hash. Generation and delivery validate frame order, visible badge and metadata. Delivery verifies audio when enabled. A copied file may be edited, cropped or stripped of metadata elsewhere. These are disclosure and integrity checks, with no tamper-proof provenance claim.
 
-## Reporting a Vulnerability
+## Authorized use only
 
-Use this section to tell people how to report a vulnerability.
+Obtain explicit authorization for source transformation, each portrait identity, each target pairing, generation and export for the agreed audience and purpose. Stop and delete affected materials when permission is withdrawn. Self-attestation cannot establish the agreement of everyone depicted. Never create nonconsensual intimate transformations, commit fraud, impersonate deceptively, harass, misuse an identity or present the output as genuine evidence. Review every frame and retain the AI disclosure. Uncertain matches can leave original content visible.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+## Responding to a problem
+
+Stop the launcher, preserve only the minimum private evidence and record the application version, error category and steps using synthetic fixtures. Review model hashes and local dependencies. If the browser key is exposed, remove the affected workspace from the trusted profile before rotating browser storage. No external reporting channel is configured. Keep sensitive artifacts local. Check [privacy and deletion](PRIVACY.md), [model restrictions](MODEL_LICENSES.md) and [verification limits](backend/PHASE-2.8.md). The offline dependency review cannot establish current advisory coverage.

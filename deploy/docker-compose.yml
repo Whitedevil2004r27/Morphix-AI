@@ -1,0 +1,253 @@
+# Morphix AI — Hardened Private Staging Stack (Phase 3.5)
+# - All upstream base images pinned to immutable @sha256 digests with OS security patching
+# - Hardened multi-stage backend (headless OpenCV, zero libgl1/libxml2, zero pip/setuptools/wheel)
+# - Non-root containers, read-only rootfs where compatible, no-new-privileges, dropped capabilities
+# - Private internal network for PostgreSQL 16 (sslmode=verify-full + least-privilege morphix_app),
+#   Valkey 8 (--requirepass, BSD-3-Clause), and VersityGW (Apache-2.0 private S3)
+# - Dedicated narrow 172.28.0.0/24 edge subnet with static Nginx proxy IP 172.28.0.10
+# - Public AI processing stays FAIL-CLOSED (`MORPHIX_PUBLIC_AI_ENABLED=false`)
+# - Native Windows DirectML does NOT run in Linux containers; see docs/HYBRID_GPU_VERIFICATION.md
+
+services:
+  frontend:
+    image: morphix-staging-frontend:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    ports:
+      - "127.0.0.1:8443:8443"
+    depends_on:
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+      - /var/cache/nginx:size=32m,noexec,nosuid
+      - /var/run:size=8m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 192M
+    volumes:
+      - ${MORPHIX_STAGING_CERTS_DIR:?Set MORPHIX_STAGING_CERTS_DIR}:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD", "wget", "--no-check-certificate", "-q", "-O", "/dev/null", "https://127.0.0.1:8443/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      edge:
+        ipv4_address: 172.28.0.10
+
+  backend-1: &morphix_backend
+    image: morphix-backend:staging
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,nosuid
+    environment:
+      MORPHIX_DEPLOYMENT_PROFILE: public
+      MORPHIX_ORIGINS: '["https://127.0.0.1:8443","https://localhost:8443"]'
+      MORPHIX_ALLOWED_HOSTS: '["127.0.0.1","localhost","127.0.0.1:8443","localhost:8443","backend-1","backend-2"]'
+      MORPHIX_TRUSTED_PROXIES: '["127.0.0.1","172.28.0.10"]'
+      MORPHIX_STRICT_SESSIONS: "true"
+      MORPHIX_SESSION_COOKIE_ENABLED: "true"
+      MORPHIX_SESSION_COOKIE_SECURE: "true"
+      MORPHIX_SESSION_COOKIE_SAMESITE: strict
+      MORPHIX_STORAGE: /var/lib/morphix/storage
+      MORPHIX_DATABASE_URL: "postgresql://morphix_app:${MORPHIX_PG_APP_PASSWORD:?Set MORPHIX_PG_APP_PASSWORD}@postgres:5432/morphix?sslmode=verify-full&sslrootcert=/etc/morphix/certs/ca.crt"
+      MORPHIX_RATE_LIMIT_BACKEND: redis
+      MORPHIX_REDIS_URL: "redis://:${MORPHIX_VALKEY_PASSWORD:?Set MORPHIX_VALKEY_PASSWORD}@valkey:6379/0"
+      MORPHIX_RATE_LIMIT_FAIL_CLOSED: "true"
+      MORPHIX_RATE_LIMIT_REQUESTS_PER_MIN: "300"
+      MORPHIX_RATE_LIMIT_UPLOADS_PER_MIN: "30"
+      MORPHIX_RATE_LIMIT_JOBS_PER_MIN: "20"
+      MORPHIX_RATE_LIMIT_SESSIONS_PER_MIN: "30"
+      MORPHIX_STORAGE_BACKEND: s3
+      MORPHIX_S3_BUCKET: morphix-private-staging
+      MORPHIX_S3_ENDPOINT_URL: "http://s3:9000"
+      MORPHIX_S3_PREFIX: staging
+      AWS_ACCESS_KEY_ID: "${MORPHIX_S3_USER:?Set MORPHIX_S3_USER}"
+      AWS_SECRET_ACCESS_KEY: "${MORPHIX_S3_PASSWORD:?Set MORPHIX_S3_PASSWORD}"
+      AWS_DEFAULT_REGION: us-east-1
+      MORPHIX_PUBLIC_AI_ENABLED: "false"
+      MORPHIX_PUBLIC_RELEASE_AUTHORIZATION: ""
+      MORPHIX_ABUSE_REPORTING_ENABLED: "true"
+      MORPHIX_WORKER_MODE: external
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "/opt/morphix-venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    stop_grace_period: 30s
+    volumes:
+      - morphix_private_storage:/var/lib/morphix/storage
+      - ${MORPHIX_PG_CERTS_DIR:?Set MORPHIX_PG_CERTS_DIR}/ca.crt:/etc/morphix/certs/ca.crt:ro
+    restart: unless-stopped
+    networks:
+      - edge
+      - internal
+
+  backend-2:
+    <<: *morphix_backend
+
+  maintenance:
+    <<: *morphix_backend
+    entrypoint: ["/opt/morphix-venv/bin/python", "-m", "app.worker", "--role", "maintenance", "--interval", "60"]
+    command: []
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend-1:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    healthcheck:
+      test: ["CMD", "/opt/morphix-venv/bin/python", "-c", "import os; os.kill(1, 0)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    networks:
+      - internal
+
+  # Private backing services (internal network ONLY in production compose)
+  postgres:
+    image: morphix-staging-postgres:16
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.postgres
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql/certs/server.crt
+      - -c
+      - ssl_key_file=/etc/postgresql/certs/server.key
+    environment:
+      POSTGRES_DB: morphix
+      POSTGRES_USER: morphix_migrator
+      POSTGRES_PASSWORD: "${MORPHIX_PG_MIGRATOR_PASSWORD:?Set MORPHIX_PG_MIGRATOR_PASSWORD}"
+      MORPHIX_PG_APP_PASSWORD: "${MORPHIX_PG_APP_PASSWORD:?Set MORPHIX_PG_APP_PASSWORD}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U morphix_migrator -d morphix"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    volumes:
+      - morphix_pgdata:/var/lib/postgresql/data
+      - ../backend/app/models/postgres_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./postgres-init-roles.sh:/docker-entrypoint-initdb.d/02_roles.sh:ro
+      - ${MORPHIX_PG_CERTS_DIR:?Set MORPHIX_PG_CERTS_DIR}:/etc/postgresql/certs:ro
+    restart: unless-stopped
+    networks:
+      - internal
+
+  valkey:
+    image: morphix-staging-valkey:8
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.valkey
+    user: "999:999"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+      - /data:size=16m,noexec,nosuid
+    environment:
+      MORPHIX_VALKEY_PASSWORD: "${MORPHIX_VALKEY_PASSWORD:?Set MORPHIX_VALKEY_PASSWORD}"
+    command: ["valkey-server", "--requirepass", "${MORPHIX_VALKEY_PASSWORD:?Set MORPHIX_VALKEY_PASSWORD}", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$MORPHIX_VALKEY_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 192M
+    restart: unless-stopped
+    networks:
+      - internal
+
+  s3:
+    image: morphix-staging-s3:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.s3
+    command: ["--port", ":9000", "posix", "/data"]
+    environment:
+      ROOT_ACCESS_KEY: "${MORPHIX_S3_USER:?Set MORPHIX_S3_USER}"
+      ROOT_SECRET_KEY: "${MORPHIX_S3_PASSWORD:?Set MORPHIX_S3_PASSWORD}"
+    healthcheck:
+      test: ["CMD-SHELL", "test -d /data && kill -0 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 256M
+    volumes:
+      - morphix_s3_data:/data
+    restart: unless-stopped
+    networks:
+      - internal
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  morphix_private_storage:
+  morphix_pgdata:
+  morphix_s3_data:

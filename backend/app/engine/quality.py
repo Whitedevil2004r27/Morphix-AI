@@ -42,16 +42,18 @@ def crossing_objects(gray):
     return cv2.dilate(keep[labels], np.ones((5, 5), np.uint8)).astype(np.float32)
 
 
-def foreground(target, previous, mask):
+def foreground(target, previous, mask, gray=None):
     """Find flat intrusions and coherent moving regions. No skin-tone thresholds."""
-    gray = cv2.cvtColor(target, cv2.COLOR_BGR2GRAY)
+    if gray is None:
+        gray = cv2.cvtColor(target, cv2.COLOR_BGR2GRAY)
     spread = cv2.morphologyEx(gray, cv2.MORPH_GRADIENT, np.ones((7, 7), np.uint8))
     # Wide uniform surfaces extending into the face (including similar-colored hands).
     flat = cv2.morphologyEx(
         (spread <= 5).astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)
     )
     if previous is not None:
-        delta = cv2.absdiff(target, previous).max(axis=2)
+        b, g, r = cv2.split(cv2.absdiff(target, previous))
+        delta = cv2.max(cv2.max(b, g), r)
         moving = cv2.blur((delta > 25).astype(np.float32), (13, 13)) > 0.78
         flat |= moving.astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(flat)

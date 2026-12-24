@@ -16,6 +16,7 @@ import psutil
 from .models import DEFAULT_MODELS_DIR, model_inventory, verify_model
 
 SUPPORTED_TRANSFORM_FIELDS = [
+    "replacement_model",
     "identity_strength",
     "expression_preservation",
     "facial_detail_enhancement",
@@ -49,6 +50,17 @@ def cpu_name() -> str:
     return platform.processor() or platform.machine() or "Unknown"
 
 
+def on_battery() -> bool | None:
+    """Return only the power source, never battery level or hardware identifiers."""
+    try:
+        status = psutil.sensors_battery()
+    except (AttributeError, OSError, NotImplementedError, psutil.Error):
+        return None
+    if status is None or status.power_plugged is None:
+        return None
+    return not status.power_plugged
+
+
 def nvidia_telemetry() -> list[dict]:
     gpu: list[dict] = []
     tool = shutil.which("nvidia-smi")
@@ -58,7 +70,7 @@ def nvidia_telemetry() -> list[dict]:
         output = subprocess.check_output(
             [
                 tool,
-                "--query-gpu=name,driver_version,memory.total,memory.free,memory.used,compute_cap",
+                "--query-gpu=name,driver_version,memory.total,memory.free,memory.used,compute_cap,clocks.gr,utilization.gpu",
                 "--format=csv,noheader,nounits",
             ],
             text=True,
@@ -68,8 +80,8 @@ def nvidia_telemetry() -> list[dict]:
         )
         for line in output.splitlines():
             parts = [p.strip() for p in line.split(",")]
-            if len(parts) == 6:
-                name, driver, total, free, used, compute = parts
+            if len(parts) >= 6:
+                name, driver, total, free, used, compute = parts[:6]
                 gpu.append(
                     dict(
                         name=name,
@@ -78,6 +90,12 @@ def nvidia_telemetry() -> list[dict]:
                         free_mib=int(free),
                         used_mib=int(used),
                         compute=compute,
+                        clock_mhz=int(parts[6])
+                        if len(parts) > 6 and parts[6].isdigit()
+                        else None,
+                        utilization_pct=int(parts[7])
+                        if len(parts) > 7 and parts[7].isdigit()
+                        else None,
                     )
                 )
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -136,7 +154,7 @@ def probe_onnx_gpu(models_dir: Path = DEFAULT_MODELS_DIR) -> dict:
                 del sess
                 return result
         except Exception as exc:
-            result["probe_error"] = f"{ep}: {type(exc).__name__}: {str(exc)[:140]}"
+            result["probe_error"] = f"{ep}: {type(exc).__name__}"
     return result
 
 
@@ -144,10 +162,10 @@ def resolve_execution_device(
     requested: str = "auto", models_dir: Path = DEFAULT_MODELS_DIR
 ) -> tuple[str, list[str]]:
     """Return (device_label, onnxruntime_providers_list) with safe automatic CPU fallback."""
-    probe = probe_onnx_gpu(models_dir)
     req = (requested or "auto").lower()
     if req == "cpu":
         return "cpu", ["CPUExecutionProvider"]
+    probe = probe_onnx_gpu(models_dir)
     if req == "cuda":
         if probe["cuda_runtime_verified"]:
             return "cuda", ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -202,7 +220,7 @@ def capabilities(requested_device: str = "auto") -> dict:
         gpu_inference_verified=probe["gpu_inference_verified"],
         cuda_runtime_verified=probe["cuda_runtime_verified"],
         dml_runtime_verified=probe["dml_runtime_verified"],
-        gpu_probe_error=probe["probe_error"],
+        gpu_probe_error="Provider verification failed" if probe["probe_error"] else None,
         detection_available=detection_ok,
         landmark_available=landmark_ok,
         replacement_available=replacement_ok,

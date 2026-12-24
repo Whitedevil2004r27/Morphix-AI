@@ -1,0 +1,27 @@
+# Morphix AI Staging Private S3 (VersityGW v1.12.0) — Hardened Go 1.27.5 Rebuild (Phase 3.6)
+# - Stage 1 pins official golang:alpine (Go 1.27.5), checks out the exact verified upstream
+#   Apache-2.0 VersityGW v1.12.0 commit (830eaa9e09dc69ac2c9305d27bc1682d264f83c9), bumps
+#   golang.org/x/net to v0.64.0, and compiles a clean static binary fixing all 6 Go 1.27.4 /
+#   x/net HIGH CVEs (CVE-2026-97044, 97048, 97049, 97050, 97053).
+# - Stage 2 applies apk upgrade --no-cache to pinned versity/versitygw@sha256 and swaps in the
+#   Go 1.27.5 binary; Stage 3 copies cleanly from scratch so the obsolete Go 1.27.4 binary is
+#   absent from every OCI layer while preserving 100% POSIX S3 volume compatibility.
+
+FROM golang:alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go_builder
+RUN apk add --no-cache git ca-certificates
+WORKDIR /src
+RUN git clone --depth 1 --branch v1.12.0 https://github.com/versity/versitygw.git . \
+    && test "$(git rev-parse HEAD)" = "830eaa9e09dc69ac2c9305d27bc1682d264f83c9" \
+    && go get golang.org/x/net@v0.64.0 \
+    && go mod tidy \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=v1.12.0-go1.27.5 -X main.build=830eaa9e09dc69ac2c9305d27bc1682d264f83c9" -o /out/versitygw ./cmd/versitygw
+
+FROM versity/versitygw@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 AS os_base
+RUN apk upgrade --no-cache \
+    && rm -f /usr/local/bin/versitygw
+COPY --from=go_builder /out/versitygw /usr/local/bin/versitygw
+
+FROM scratch
+COPY --from=os_base / /
+EXPOSE 7070 9000
+ENTRYPOINT ["versitygw"]

@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+# Initialize least-privilege runtime role (`morphix_app`) separated from schema owner (`morphix_migrator`).
+APP_PASS="${MORPHIX_PG_APP_PASSWORD:?MORPHIX_PG_APP_PASSWORD must be set}"
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v app_pass="$APP_PASS" <<-EOSQL
+  SELECT format(
+    'CREATE ROLE morphix_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L',
+    :'app_pass'
+  )
+  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'morphix_app')
+  \gexec
+  REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+  REVOKE ALL ON DATABASE ${POSTGRES_DB} FROM PUBLIC;
+  GRANT CONNECT ON DATABASE ${POSTGRES_DB} TO morphix_app;
+  GRANT USAGE ON SCHEMA public TO morphix_app;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO morphix_app;
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO morphix_app;
+  ALTER DEFAULT PRIVILEGES FOR ROLE ${POSTGRES_USER} IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO morphix_app;
+  ALTER DEFAULT PRIVILEGES FOR ROLE ${POSTGRES_USER} IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO morphix_app;
+EOSQL

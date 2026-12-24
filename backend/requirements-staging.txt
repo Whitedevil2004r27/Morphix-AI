@@ -1,0 +1,8 @@
+# Optional multi-node staging & production infrastructure drivers.
+# Installed inside deploy/Dockerfile.backend and optional staging venvs only.
+# Native local Windows research mode (backend/.venv) uses SQLite + local storage
+# with zero external infrastructure dependencies.
+psycopg[binary]==3.2.6
+psycopg-pool==3.2.6
+redis==5.2.1
+boto3==1.37.18

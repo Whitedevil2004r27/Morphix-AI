@@ -101,6 +101,7 @@ export function mount(el, config, urls) {
     visible = false,
     w = 0;
   const move = (e) => {
+    if (!visible || document.hidden) return;
     let b = el.getBoundingClientRect();
     x = Math.max(-1, Math.min(1, ((e.clientX - b.left) / b.width) * 2 - 1));
     y = e.clientY / innerHeight - 0.5;
@@ -112,7 +113,7 @@ export function mount(el, config, urls) {
   ob.observe(el);
   function draw(now) {
     raf = requestAnimationFrame(draw);
-    if (!visible || ready < 3 || now - last < 32) return;
+    if (document.hidden || !visible || ready < 3 || now - last < 32) return;
     let { mode, turn, paused, wire, split } = config.current;
     let still =
       matchMedia("(prefers-reduced-motion: reduce)").matches ||
@@ -153,6 +154,7 @@ export function mount(el, config, urls) {
       meshGeometry,
       r,
     ].forEach((o) => o.dispose());
+    r.forceContextLoss();
     r.domElement.remove();
   };
 }

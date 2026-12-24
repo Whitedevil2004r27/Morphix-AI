@@ -1,0 +1,27 @@
+# Optional loopback-only override for hybrid Windows RTX 2050 worker + WSL 2 staging.
+# Binds backing services strictly to 127.0.0.1 (NEVER 0.0.0.0) so a native Windows
+# DirectML worker or local verification script can reach WSL PostgreSQL, Valkey, and MinIO.
+# Usage (from deploy/):
+#   docker compose -f docker-compose.yml -f docker-compose.hybrid.yml --env-file <private.env> up -d
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - internal
+      - edge
+
+  valkey:
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - internal
+      - edge
+
+  s3:
+    ports:
+      - "127.0.0.1:9000:9000"
+    networks:
+      - internal
+      - edge

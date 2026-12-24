@@ -1,0 +1,24 @@
+# Morphix AI Staging PostgreSQL 16 — Hardened 2-Stage Alpine Image (Phase 3.5)
+# - Stage 1 pins official postgres:16-alpine@sha256, applies latest Alpine security patches
+#   (apk upgrade --no-cache), and replaces Go-compiled /usr/local/bin/gosu (Go 1.24.6 stdlib CVEs)
+#   with Alpine native C su-exec (drop-in compatible privilege drop for docker-entrypoint.sh).
+# - Stage 2 copies the cleaned filesystem cleanly so the obsolete Go gosu binary is absent
+#   from every OCI layer while preserving 100% PostgreSQL 16.16 binary & volume compatibility.
+
+FROM postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93 AS builder
+RUN apk upgrade --no-cache \
+    && apk add --no-cache su-exec \
+    && rm -f /usr/local/bin/gosu /usr/local/bin/su-exec \
+    && ln -s /sbin/su-exec /usr/local/bin/gosu \
+    && ln -s /sbin/su-exec /usr/local/bin/su-exec
+
+FROM scratch
+COPY --from=builder / /
+ENV LANG=en_US.utf8 \
+    PG_MAJOR=16 \
+    PGDATA=/var/lib/postgresql/data \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+STOPSIGNAL SIGINT
+EXPOSE 5432
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["postgres"]

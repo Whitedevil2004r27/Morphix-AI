@@ -107,6 +107,7 @@ def iter_video_frames(
         fps = float(stream.average_rate or stream.guessed_rate or 24.0)
         if not math.isfinite(fps) or fps <= 0:
             fps = 24.0
+        convert = av.video.reformatter.VideoReformatter()
         start_offset = None
         interval = 1 / sample_fps if sample_fps else 0
         next_at = start
@@ -115,6 +116,8 @@ def iter_video_frames(
         for source_index, frame in enumerate(
             healthy_frames(container, stream, should_cancel, stats)
         ):
+            if source_index >= 120000 or frame.width * frame.height > 33554432:
+                raise ValueError("Decoded source exceeds local limits.")
             tb = frame.time_base or stream.time_base
             if start_offset is None:
                 start_offset = (
@@ -136,7 +139,7 @@ def iter_video_frames(
                 continue
             if interval:
                 next_at = start + (math.floor((ts - start + 1e-8) / interval) + 1) * interval
-            bgr = frame.to_ndarray(format="bgr24")
+            bgr = convert.reformat(frame, format="bgr24").to_ndarray()
             rotation = int(frame.rotation or stream.metadata.get("rotate", 0)) % 360
             if rotation in (90, 180, 270):
                 bgr = np.ascontiguousarray(np.rot90(bgr, rotation // 90))

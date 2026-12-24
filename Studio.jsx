@@ -1,3 +1,4 @@
+import * as delivery from "./src/api/exports";
 import { CopyAction } from "./src/ServerCopies";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -18,7 +19,7 @@ import {
   Cpu,
 } from "lucide-react";
 import Player from "./Player";
-import { capabilities } from "./src/api/client";
+import { request, capabilities, estimateProcessing } from "./src/api/client";
 import { upload } from "./src/api/media";
 import {
   cancelDetection,
@@ -36,72 +37,35 @@ import {
 import {
   SETTING_FIELDS,
   mapSettingsToBackend,
+  mapOutputToBackend,
   snapshot,
+  patchProject,
 } from "./src/api/projects";
 
-export const blank = () => ({
-  id: crypto.randomUUID(),
-  name: "Untitled project",
-  refs: [null, null],
-  refsByTrack: {},
-  refValidation: {},
-  serverVideoId: null,
-  serverRefIds: {},
-  tracks: [],
-  frames: [],
-  sceneCuts: [],
-  detectionId: null,
-  detectionBenchmark: null,
-  generatedVideo: null,
-  generatedJob: null,
-  generatedStart: 0,
-  activeTrackId: null,
-  active: 0,
-  multiple: false,
-  settings: {},
-  output: {},
-  start: 0,
-  end: 0,
-});
+import { Processing, TimingBreakdown } from "./src/StudioTools";
+import {
+  deviceLabel,
+  formatLiveProgress,
+  formatStage,
+  summarizeEstimate,
+} from "./src/processingTelemetry";
 
 export function useURL(file) {
   const [url, set] = useState();
   useEffect(() => {
     let src = file ? URL.createObjectURL(file) : undefined;
-    set(src);
+    set({ file, src });
     return () => {
       if (src) URL.revokeObjectURL(src);
     };
   }, [file]);
-  return url;
+  return url?.file === file ? url?.src : undefined;
 }
 
 function TrackThumb({ blob, alt }) {
   const src = useURL(blob);
   return src ? <img src={src} alt={alt} /> : <ScanFace />;
 }
-
-function deviceLabel(dev, ep) {
-  if (dev === "dml" || ep === "DmlExecutionProvider") return "GPU (DirectML)";
-  if (dev === "cuda" || ep === "CUDAExecutionProvider") return "GPU (CUDA)";
-  if (dev === "cpu" || ep === "CPUExecutionProvider") return "CPU";
-  return "Offline";
-}
-
-const STAGE_LABELS = {
-  queued: "Queued",
-  validating: "Validating inputs",
-  loading_model: "Loading GHOST 1.0 model",
-  preparing_reference: "Extracting reference identity",
-  decoding: "Decoding video",
-  replacing_faces: "Replacing faces (AI inference)",
-  blending: "Blending & temporal smoothing",
-  rendering: "Encoding MP4 & preserving audio",
-  validating_output: "Validating output playback",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
 
 async function verifyPreview(blob, signal) {
   if (!blob?.size || blob.type.split(";")[0] !== "video/mp4")
@@ -151,19 +115,73 @@ function triggerDownload(blob, name = "morphix-preview.mp4") {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Media({ file, video = false, change }) {
+function PreviewDownload({ p, update, onError }) {
+  const [busy, setBusy] = useState(false);
+  const controller = useRef(null);
+  useEffect(
+    () => () => controller.current?.abort(),
+    [p.generatedJob?.id, p.generatedVideo],
+  );
+  async function download() {
+    if (busy) return;
+    const ctrl = new AbortController();
+    controller.current = ctrl;
+    setBusy(true);
+    try {
+      // A fresh authorized transfer also rechecks file integrity.
+      const { data } = await downloadOutput(p.generatedJob.id, ctrl.signal);
+      if (!ctrl.signal.aborted)
+        triggerDownload(
+          data,
+          (p.name || "morphix").replace(/[^a-zA-Z0-9_-]+/g, "-") +
+            "-ai-preview.mp4",
+        );
+    } catch (e) {
+      if (ctrl.signal.aborted) return;
+      if ([401, 403, 404, 409, 410].includes(e.status))
+        update({ generatedVideo: null, generatedJob: null, reviewed: false });
+      onError("Download unavailable. Check local access and retention.");
+    } finally {
+      if (!ctrl.signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <button disabled={busy} onClick={download}>
+      <Download />
+      Download preview
+    </button>
+  );
+}
+
+function Media({ file, video = false, change, thumb, disabled, dirty,limit }) {
+  const maxBytes=limit??(video?500:20)*1048576;
   const src = useURL(file),
     [error, warn] = useState(""),
     [busy, load] = useState(false),
     [over, drag] = useState(false),
     input = useRef(),
     token = useRef(0);
+  useEffect(
+    () => () => {
+      token.current++;
+    },
+    [file],
+  );
   async function validate(f) {
-    if (!f) return;
+    if (
+      !f ||
+      disabled ||
+      (file &&
+        dirty &&
+        !window.confirm("Replace this media and discard unsaved edits?"))
+    )
+      return;
     const key = ++token.current;
     warn("");
     load(true);
-    let url = URL.createObjectURL(f);
+    let url = URL.createObjectURL(f),
+      el;
+
     try {
       if (
         !(
@@ -171,12 +189,14 @@ function Media({ file, video = false, change }) {
             ? ["video/mp4", "video/webm", "video/quicktime"]
             : ["image/jpeg", "image/png", "image/webp"]
         ).includes(f.type) ||
-        !f.size
+        !f.size ||
+        !(video ? /\.(mp4|webm|mov)$/i : /\.(jpe?g|png|webp)$/i).test(f.name) ||
+        /[\\/:\x00-\x1f]/.test(f.name)
       )
         throw Error("Choose a supported, non-empty file.");
-      if (f.size > (video ? 500 : 20) * 1048576)
+      if (f.size > maxBytes)
         throw Error("File exceeds the size limit.");
-      let el = document.createElement(video ? "video" : "img");
+      el = document.createElement(video ? "video" : "img");
       el.muted = true;
       await new Promise((ok, no) => {
         let timeout = setTimeout(no, 15000);
@@ -195,8 +215,9 @@ function Media({ file, video = false, change }) {
         if (!el.videoWidth || !isFinite(el.duration) || !el.duration)
           throw Error("Video needs a finite duration and playable frames.");
         const c = document.createElement("canvas");
-        c.width = 360;
-        c.height = (360 * el.videoHeight) / el.videoWidth;
+        const scale = Math.min(360 / el.videoWidth, 360 / el.videoHeight);
+        c.width = Math.max(1, Math.round(el.videoWidth * scale));
+        c.height = Math.max(1, Math.round(el.videoHeight * scale));
         c.getContext("2d").drawImage(el, 0, 0, c.width, c.height);
         change(f, {
           thumb: c.toDataURL("image/jpeg"),
@@ -205,6 +226,7 @@ function Media({ file, video = false, change }) {
           duration: el.duration,
           dimensions: el.videoWidth + " × " + el.videoHeight,
         });
+        c.width = c.height = 0;
       } else change(f);
     } catch (e) {
       if (key === token.current)
@@ -213,6 +235,11 @@ function Media({ file, video = false, change }) {
             "Cannot preview this file. Try a different codec or file.",
         );
     } finally {
+      if (el) {
+        el.onerror = el.onload = el.onloadeddata = null;
+        el.removeAttribute("src");
+        if (video) el.load();
+      }
       URL.revokeObjectURL(url);
       if (key === token.current) load(false);
     }
@@ -221,6 +248,7 @@ function Media({ file, video = false, change }) {
     <div className="media">
       <input
         hidden
+        disabled={disabled}
         ref={input}
         type="file"
         accept={
@@ -234,6 +262,7 @@ function Media({ file, video = false, change }) {
         }}
       />
       <button
+        disabled={disabled}
         className={"drop " + (over ? "over" : "")}
         onDragOver={(e) => {
           e.preventDefault();
@@ -251,7 +280,11 @@ function Media({ file, video = false, change }) {
           "Reading media…"
         ) : file ? (
           <>
-            {video ? <video muted src={src} /> : <img src={src} />}
+            {video && !thumb ? (
+              <video muted preload="metadata" src={src} />
+            ) : (
+              <img alt="" src={video ? thumb : src} />
+            )}
             <span>
               {file.name}
               <br />
@@ -262,17 +295,23 @@ function Media({ file, video = false, change }) {
         ) : (
           <>
             <Upload />
-            {video ? "Add original video" : "Add reference face"}
+            {video ? "Choose or drop a video" : "Add reference face"}
             <small>
-              {video ? "MP4, MOV, WebM · 500 MB" : "JPG, PNG, WebP · 20 MB"}
+              {video ? "MP4, MOV, WebM" : "JPG, PNG, WebP"} · {maxBytes%1048576===0 ? maxBytes/1048576+" MiB" : maxBytes.toLocaleString()+" bytes"}
             </small>
           </>
         )}
       </button>
       {file && (
         <button
+          disabled={disabled}
           className="remove"
           onClick={() => {
+            if (
+              dirty &&
+              !window.confirm("Remove media and discard unsaved edits?")
+            )
+              return;
             token.current++;
             load(false);
             warn("");
@@ -290,23 +329,18 @@ function Media({ file, video = false, change }) {
 
 const sliders = {
   "Identity strength": [85, "Influence of the assigned portrait"],
-  "Expression preservation": [95, "Protect eyelids during blinks and lips during speech"],
+  "Expression preservation": [
+    95,
+    "Protect eyelids during blinks and lips during speech",
+  ],
   "Skin tone blending": [70, "Match the surrounding skin"],
-  "Facial detail enhancement": [55, "Retain fine texture from the original frame"],
+  "Facial detail enhancement": [
+    55,
+    "Retain fine texture from the original frame",
+  ],
   "Motion consistency": [90, "Stabilize motion between frames"],
   "Edge blending": [75, "Soften the face boundary"],
 };
-
-const stages = [
-  "Analyzing original video",
-  "Detecting facial identities",
-  "Tracking facial movements",
-  "Analyzing reference portrait",
-  "Generating facial transformations",
-  "Blending facial details",
-  "Enhancing temporal consistency",
-  "Reconstructing final video",
-];
 
 function Toggle({ label, value, set, disabled = false, note = "" }) {
   return (
@@ -329,7 +363,18 @@ function Toggle({ label, value, set, disabled = false, note = "" }) {
   );
 }
 
-export default function Studio({ p, update, modal, store, tell }) {
+export default function Studio({
+  p,
+  update,
+  modal,
+  store,
+  tell,
+  saveState,
+  travel,
+  canUndo,
+  canRedo,playhead,
+}) {
+  const dirty = /saving|unsaved|failed|unavailable/i.test(saveState);
   const [tab, choose] = useState("Media"),
     [loading, busy] = useState(false),
     [caps, setCaps] = useState(undefined),
@@ -338,6 +383,7 @@ export default function Studio({ p, update, modal, store, tell }) {
       jobId: null,
       status: "idle",
       progress: 0,
+      stale: false,
       message: "",
       error: "",
     }),
@@ -345,15 +391,20 @@ export default function Studio({ p, update, modal, store, tell }) {
       busy: false,
       jobId: null,
       state: "idle",
-      progress: 0,
-      framesDone: 0,
+      progress: null,
+      framesDone: null,
       framesTotal: null,
       fps: null,
       eta: null,
       device: null,
       provider: null,
       skipped: 0,
+      replaced: 0,
+      elapsed: null,
       uncertain: 0,
+      stale: false,
+      cancelling: false,
+      updated: 0,
       message: "",
       error: "",
     }),
@@ -363,8 +414,67 @@ export default function Studio({ p, update, modal, store, tell }) {
   const refAbort = useRef(null);
   const genAbort = useRef(null);
   const activeJobId = useRef(null);
+  const estimateSeq = useRef(0);
+  const genRunSeq = useRef(0);
+  useEffect(() => {
+    if (!detState.busy || detState.stale) return;
+    const timer = setTimeout(
+      () => setDetState((s) => ({ ...s, stale: true })),
+      5000,
+    );
+    return () => clearTimeout(timer);
+  }, [
+    detState.busy,
+    detState.status,
+    detState.progress,
+    detState.message,
+    detState.stale,
+  ]);
   const activeGenId = useRef(null);
-  const [renderDevice, setRenderDevice] = useState("");
+  const submitting = useRef(false);
+  const cancelSent = useRef(false);
+  useEffect(() => {
+    if (!genState.busy || genState.stale) return;
+    const t = setTimeout(
+      () => setGenState((s) => ({ ...s, stale: true })),
+      5000,
+    );
+    return () => clearTimeout(t);
+  }, [genState.busy, genState.stale, genState.updated]);
+  async function recoverSubmission() {
+    const ctrl = new AbortController();
+    genAbort.current = ctrl;
+    setGenState((s) => ({
+      ...s,
+      busy: true,
+      error: "",
+      message: "Finding submitted job…",
+    }));
+    try {
+      const { data } = await request("/workspace", { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
+      const match = data.jobs.filter(
+        (j) => j.kind === "jobs" && j.project_id === p.submittingProject,
+      );
+      if (match.length !== 1) throw Error();
+      await generateVideo(match[0].id);
+    } catch {
+      if (!ctrl.signal.aborted)
+        setGenState((s) => ({
+          ...s,
+          busy: false,
+          error: "Submission unconfirmed. Check Processing and reconnect.",
+        }));
+    }
+  }
+  const renderDevice = p.device || "auto";
+  const [uploadRatio, uploading] = useState(null);
+  const [connection, reconnect] = useState(0);
+  useEffect(() => {
+    if (p.pendingDetection || p.pendingScan) analyzeVideo(p.pendingDetection);
+    if (p.pendingGeneration) generateVideo(p.pendingGeneration);
+    else if (p.submittingProject) recoverSubmission();
+  }, []);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -373,24 +483,23 @@ export default function Studio({ p, update, modal, store, tell }) {
       .catch(() => setCaps(null));
     return () => {
       ctrl.abort();
+    };
+  }, [connection]);
+  useEffect(
+    () => () => {
       detAbort.current?.abort();
       refAbort.current?.abort();
       genAbort.current?.abort();
-    };
-  }, []);
+    },
+    [],
+  );
 
   const tracks = p.tracks || [];
   const refsByTrack = p.refsByTrack || {};
   const refValidation = p.refValidation || {};
   const hasTracks = tracks.length > 0;
-  const activeTrackId = hasTracks
-    ? p.activeTrackId && tracks.some((t) => t.track_id === p.activeTrackId)
-      ? p.activeTrackId
-      : tracks[0].track_id
-    : null;
-  const activeTrack = hasTracks
-    ? tracks.find((t) => t.track_id === activeTrackId) || tracks[0]
-    : null;
+  const activeTrack = tracks.find((t) => t.track_id === p.activeTrackId);
+  const activeTrackId = activeTrack?.track_id || null;
   const currentRefFile = hasTracks
     ? refsByTrack[activeTrackId] || null
     : p.refs?.[p.active] || null;
@@ -399,6 +508,80 @@ export default function Studio({ p, update, modal, store, tell }) {
     : refValidation["slot-" + p.active] || null;
 
   const preset = p.settings["Quality preset"] ?? "balanced";
+  const model = p.settings["Face model"] ?? "ghost_1_256";
+  const native512 = model === "simswap_unofficial_512";
+  const has512 = caps?.models?.simswap_unofficial_512?.verified &&
+    caps?.models?.arcface_converter_simswap?.verified;
+  const [timeEstimate, setTimeEstimate] = useState(null);
+  const clipDuration = Math.max(
+    0.5,
+    (p.end ?? p.duration ?? 6) - (p.start ?? 0),
+  );
+  const [w, h] = String(p.dimensions || "")
+    .split(/\s*[×x]\s*/)
+    .map(Number);
+  const estWidth = w || p.videoMeta?.width || p.meta?.width || 1280;
+  const estHeight = h || p.videoMeta?.height || p.meta?.height || 720;
+  const estFps = p.sourceFps || p.videoMeta?.fps || p.meta?.fps || 24;
+  const estFaces = Math.max(
+    1,
+    p.multiple ? Object.values(refsByTrack).filter(Boolean).length : 1,
+  );
+  useEffect(() => {
+    const seq = ++estimateSeq.current;
+    setTimeEstimate(null);
+    if (native512 || (!p.video && !p.serverVideoId) || genState.busy || p.generatedJob) {
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      estimateProcessing(
+        {
+          duration_seconds: clipDuration,
+          width: estWidth,
+          height: estHeight,
+          source_fps: estFps,
+          selected_faces: estFaces,
+          quality_preset: preset,
+          device: p.device || "auto",
+        },
+        ctrl.signal,
+      )
+        .then(({ data }) => {
+          if (!ctrl.signal.aborted && estimateSeq.current === seq) {
+            setTimeEstimate(data);
+          }
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [
+    p.video,
+    p.serverVideoId,
+    p.start,
+    p.end,
+    clipDuration,
+    estWidth,
+    estHeight,
+    estFps,
+    estFaces,
+    p.multiple,
+    activeTrackId,
+    p.detectionId,
+    hasTracks,
+    preset,
+    native512,
+    p.device,
+    genState.busy,
+    p.generatedJob,
+  ]);
+  const estimateSummary = summarizeEstimate(timeEstimate, {
+    detectionDone: Boolean(p.detectionId && hasTracks),
+    includeExport: false,
+  });
   const supportedSet = new Set(caps?.supported_transform_fields || []);
   const unsupportedMap = caps?.unsupported_transform_fields || {};
   const isFieldSupported = (label) => {
@@ -472,9 +655,16 @@ export default function Studio({ p, update, modal, store, tell }) {
     score_threshold: 0.62,
     device: "cpu",
   });
-  async function analyzeVideo() {
-    if (!p.video) return;
-    if (!p.consent) {
+  async function analyzeVideo(resume = null) {
+    if (
+      !p.video ||
+      detState.busy ||
+      genState.busy ||
+      (!resume &&
+        (p.pendingGeneration || p.pendingDetection || p.submittingProject))
+    )
+      return;
+    if (!p.consent && !resume && !p.pendingScan) {
       tell("Confirm media permission before analyzing video.");
       return;
     }
@@ -487,51 +677,94 @@ export default function Studio({ p, update, modal, store, tell }) {
       jobId: null,
       status: "uploading",
       progress: 0,
-      message: "Uploading video to local engine…",
+      stale: false,
+      message: resume || p.pendingScan ? "Reconnecting to analysis…" : "Uploading video to local engine…",
       error: "",
     });
     try {
-      const { data: uploaded } = await upload(
-        p.video,
-        "video",
-        true,
-        ctrl.signal,
-      );
+      let uploaded = { id: p.serverVideoId };
+      if (!uploaded.id) {
+        const result = await upload(
+          p.video,
+          "video",
+          true,
+          ctrl.signal,
+          uploading,
+        );
+        uploaded = result.data;
+        uploading(null);
+        if (ctrl.signal.aborted) return;
+        update({ serverVideoId: uploaded.id, sourceFps: uploaded.fps });
+      }
       setDetState((s) => ({
         ...s,
         status: "queued",
         progress: 0,
+        stale: false,
         message: "Starting face detection and tracking…",
       }));
-      const { data: created } = await startDetection(
-        {
-          video_id: uploaded.id,
-          consent: true,
-          start: p.start,
-          end: p.end || undefined,
-          ...analysisOptions,
-        },
-        ctrl.signal,
-      );
+      // A lost POST response must never result in another scan on reload.
+      if(!resume){
+        let previous=[];
+        if(p.serverVideoId){
+          const {data}=await request("/workspace",{signal:ctrl.signal});
+          if(ctrl.signal.aborted)return;
+          previous=data.jobs.filter(j=>j.kind==="detections" && j.video_id===uploaded.id).map(j=>j.id);
+        }
+        if(p.pendingScan){
+          const matches=previous.filter(id=>!p.pendingScan.includes(id));
+          if(matches.length!==1) {
+            setDetState(s=>({...s,busy:false,message:"",error:"Analysis unconfirmed. Check Processing before reconnecting."}));
+            return;
+          }
+          resume=matches[0];
+        }else{
+          const checkpoint=update({pendingScan:previous});
+          if(!checkpoint || !(await store(checkpoint,true)))throw Error("Save the draft before analyzing.");
+          if(ctrl.signal.aborted)return;
+        }
+      }
+      const { data: created } = resume
+        ? await getDetection(resume, {
+            includeFrames: false,
+            signal: ctrl.signal,
+          })
+        : await startDetection(
+            {
+              video_id: uploaded.id,
+              consent: true,
+              start: p.start,
+              end: p.end || undefined,
+              ...analysisOptions,
+            },
+            ctrl.signal,
+          );
+      if (ctrl.signal.aborted) return;
       const jobId = created.id;
+      if (!jobId || (created.video_id && created.video_id!==uploaded.id) || (resume && resume !== jobId))
+        throw Error("Unexpected analysis response.");
       activeJobId.current = jobId;
-      setDetState((s) => ({ ...s, jobId, status: created.state }));
+      update({
+        pendingScan:null,pendingDetection: jobId,
+        generatedVideo: null,
+        generatedJob: null,
+      });
+      setDetState((s) => ({ ...s, jobId, status: created.state, stale: false }));
 
       let latest = created;
-      while (
-        !ctrl.signal.aborted &&
-        !["completed", "failed", "cancelled"].includes(latest.state)
-      ) {
+      while (!ctrl.signal.aborted && !ended.has(latest.state)) {
         await new Promise((r) => setTimeout(r, 250));
         if (ctrl.signal.aborted) break;
         const { data: poll } = await getDetection(jobId, {
           includeFrames: false,
           signal: ctrl.signal,
         });
+        if (ctrl.signal.aborted || activeJobId.current !== jobId) return;
+        if (poll.id !== jobId) throw Error("Unexpected analysis response.");
         latest = poll;
         const pct = poll.progress ?? 0;
         const label = [
-          poll.message || poll.state,
+          poll.message || formatStage(poll.state),
           poll.source_time != null ? poll.source_time.toFixed(2) + " s" : null,
         ]
           .filter(Boolean)
@@ -539,6 +772,7 @@ export default function Studio({ p, update, modal, store, tell }) {
         setDetState((s) => ({
           ...s,
           status: poll.state,
+          stale: s.status === poll.state && s.progress === pct && s.message === label && s.stale,
           progress: pct,
           message: label,
         }));
@@ -547,6 +781,7 @@ export default function Studio({ p, update, modal, store, tell }) {
       if (ctrl.signal.aborted) return;
 
       if (latest.state === "cancelled") {
+        update({ pendingDetection: null });
         setDetState({
           busy: false,
           jobId,
@@ -558,7 +793,7 @@ export default function Studio({ p, update, modal, store, tell }) {
         return;
       }
 
-      if (latest.state === "failed") {
+      if (latest.state !== "completed") {
         throw new Error(latest.error_message || "Face detection failed.");
       }
 
@@ -584,15 +819,6 @@ export default function Studio({ p, update, modal, store, tell }) {
 
       if (ctrl.signal.aborted) return;
       const nextRefsByTrack = {};
-      if (
-        p.syntheticDemo &&
-        enrichedTracks.length === 1 &&
-        !p.detectionId &&
-        p.refs?.[0]
-      ) {
-        nextRefsByTrack[enrichedTracks[0].track_id] = p.refs[0];
-      }
-
       update({
         serverVideoId: uploaded.id,
         serverRefIds: {},
@@ -602,7 +828,8 @@ export default function Studio({ p, update, modal, store, tell }) {
         sceneCuts: full.scene_cuts || [],
         detectionId: jobId,
         detectionBenchmark: full.benchmark || null,
-        activeTrackId: enrichedTracks[0]?.track_id || null,
+        activeTrackId: null,
+        pendingDetection: null,
         refsByTrack: nextRefsByTrack,
         generatedVideo: null,
         generatedJob: null,
@@ -621,19 +848,21 @@ export default function Studio({ p, update, modal, store, tell }) {
             : `Detected ${count} face track${count === 1 ? "" : "s"}${fpsText}`,
         error: "",
       });
-
-      if (
-        enrichedTracks.length > 0 &&
-        nextRefsByTrack[enrichedTracks[0].track_id]
-      ) {
-        runReferenceValidation(
-          nextRefsByTrack[enrichedTracks[0].track_id],
-          enrichedTracks[0].track_id,
-          true,
-        );
-      }
     } catch (e) {
       if (ctrl.signal.aborted) return;
+      uploading(null);
+      if (e.status === 404)
+        update({
+          pendingScan:null,pendingDetection: null,
+          serverVideoId: null,
+          tracks: [],
+          detectionId: null,
+          frames: [],
+          refsByTrack: {},
+          refValidation: {},
+          serverRefIds: {},
+        });
+      else if (e.status!==0 && !(e.status>=500)) update({pendingScan:null,pendingDetection:null});
       setDetState({
         busy: false,
         jobId: activeJobId.current,
@@ -648,21 +877,15 @@ export default function Studio({ p, update, modal, store, tell }) {
   async function stopAnalysis() {
     const jid = activeJobId.current;
     if (jid) {
+      setDetState((s) => ({ ...s, cancelling: true }));
       try {
         await cancelDetection(jid, "user_requested");
       } catch {
-        // ignore
+        setDetState((s) => ({ ...s, cancelling: false }));
+        tell("Cancellation not confirmed. Check Processing and retry.");
       }
+      return;
     }
-    detAbort.current?.abort();
-    setDetState({
-      busy: false,
-      jobId: jid,
-      status: "cancelled",
-      progress: 0,
-      message: "Video analysis cancelled.",
-      error: "",
-    });
   }
 
   async function runReferenceValidation(
@@ -680,7 +903,8 @@ export default function Studio({ p, update, modal, store, tell }) {
     try {
       const { data: uploaded } = priorId
         ? { data: { id: priorId } }
-        : await upload(file, "reference", true, ctrl.signal);
+        : await upload(file, "reference", true, ctrl.signal, uploading);
+      uploading(null);
       const { data: analysis } = await validateReference(
         { media_id: uploaded.id, consent: true, face_index: faceIndex },
         ctrl.signal,
@@ -717,88 +941,192 @@ export default function Studio({ p, update, modal, store, tell }) {
         });
       }
     } finally {
-      if (!ctrl.signal.aborted) setRefChecking(false);
+      if (!ctrl.signal.aborted) {
+        setRefChecking(false);
+        uploading(null);
+      }
     }
   }
 
-  async function generateVideo() {
-    if (!canGenerate) return;
+  async function generateVideo(resume = null) {
+    if (
+      submitting.current ||
+      (!resume && (p.pendingGeneration || p.submittingProject))
+    )
+      return;
+    if (!resume && !canGenerate) {
+      tell("Check your assignment and confirm permission in Media.");
+      return;
+    }
+    if (!resume && p.generatedJob) {
+      tell("This preview is current. Open Export to change compression.");
+      return;
+    }
+    if (!resume) {
+      const selected = tracks.filter(
+        (t) =>
+          refsByTrack[t.track_id] &&
+          (p.multiple || t.track_id === activeTrackId),
+      );
+      const summary = selected
+        .map((t) => t.label + " → " + refsByTrack[t.track_id].name)
+        .join("\n");
+      if (
+        !selected.length ||
+        !window.confirm(
+          "Authorize AI generation?\n\n" +
+            summary +
+            "\n\nI have permission from everyone depicted to transform this video using these assignments.",
+        )
+      )
+        return;
+    }
+    const runSeq = ++genRunSeq.current;
+    submitting.current = true;
+    cancelSent.current = false;
     genAbort.current?.abort();
     const ctrl = new AbortController();
     genAbort.current = ctrl;
-    activeGenId.current = null;
+    activeGenId.current = resume;
     update({ generatedVideo: null, generatedJob: null });
     setGenState({
       busy: true,
       jobId: null,
       state: "validating",
-      progress: 0.02,
-      framesDone: 0,
+      progress: null,
+      framesDone: null,
       framesTotal: null,
       fps: null,
       eta: null,
       device: null,
       provider: null,
       skipped: 0,
+      replaced: 0,
+      elapsed: null,
       uncertain: 0,
-      message: "Preparing authorized project snapshot…",
+      stale: false,
+      cancelling: false,
+      updated: performance.now(),
+      message: resume
+        ? "Reconnecting to generation…"
+        : "Preparing authorized project snapshot…",
       error: "",
     });
 
     try {
-      const { data: savedProj } = await snapshot(p, ctrl.signal, {
-        reuseUploaded: Boolean(p.serverVideoId),
-      });
-      const { data: created } = await submitJob(
-        {
-          project_id: savedProj.id,
-          device: renderDevice || undefined,
-          detection_id: p.detectionId,
-          consent: true,
-          settings: mapSettingsToBackend(p.settings),
-        },
-        ctrl.signal,
-      );
+      const { data: savedProj } = resume
+        ? { data: { id: p.serverProjectId } }
+        : await snapshot(p, ctrl.signal, {
+            reuseUploaded: Boolean(p.serverVideoId),
+          });
+      if (ctrl.signal.aborted) return;
+      if (!resume) {
+        // Commit the unique immutable snapshot ID before a POST can become ambiguous.
+        const checkpoint = update({
+          submittingProject: savedProj.id,
+          serverProjectId: savedProj.id,
+        });
+        if (!checkpoint || !(await store(checkpoint, true)))
+          throw Error("Save the draft before starting generation.");
+        if (ctrl.signal.aborted) return;
+      }
+      const { data: created } = resume
+        ? await getJob(resume, ctrl.signal)
+        : await submitJob(
+            {
+              project_id: savedProj.id,
+              device: renderDevice || undefined,
+              detection_id: p.detectionId,
+              consent: true,
+              settings: mapSettingsToBackend(p.settings),
+            },
+            ctrl.signal,
+          );
+      if (ctrl.signal.aborted) return;
       const jobId = created.id;
+      if (
+        !jobId ||
+        (resume && jobId !== resume) ||
+        (savedProj.id && created.project_id !== savedProj.id)
+      )
+        throw Error("Generation does not match this draft.");
+      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
       activeGenId.current = jobId;
+      update({
+        submittingProject: null,
+        pendingGeneration: jobId,
+        serverProjectId: savedProj.id,
+      });
       setGenState((s) => ({
         ...s,
         jobId,
-        state: created.state,
-        message: STAGE_LABELS[created.state] || created.state,
+        stale: false,
+        updated: performance.now(),
+        state:
+          created.state === "completed" ? "validating_output" : created.state,
+        framesDone: created.frames_done ?? null,
+        framesTotal: created.frames_total ?? null,
+        fps: created.fps ?? null,
+        eta: created.eta_seconds ?? null,
+        elapsed: created.elapsed_ms ?? null,
+        device: created.active_device || null,
+        provider: created.execution_provider || null,
+        onBattery: created.on_battery === true,
+        message:
+          created.state === "completed"
+            ? "Checking output…"
+            : created.stage_message || formatStage(created.state),
       }));
 
       let latest = created;
-      while (
-        !ctrl.signal.aborted &&
-        !["completed", "failed", "cancelled"].includes(latest.state)
-      ) {
+      while (!ctrl.signal.aborted && !ended.has(latest.state)) {
         await new Promise((r) => setTimeout(r, 350));
-        if (ctrl.signal.aborted) break;
+        if (ctrl.signal.aborted || genRunSeq.current !== runSeq) break;
         const { data: poll } = await getJob(jobId, ctrl.signal);
+        if (
+          ctrl.signal.aborted ||
+          genRunSeq.current !== runSeq ||
+          activeGenId.current !== jobId
+        )
+          return;
+        if (poll.id !== jobId || poll.project_id !== created.project_id)
+          throw Error("Unexpected generation response.");
+        const changed =
+          latest.frames_done !== poll.frames_done ||
+          latest.frames_total !== poll.frames_total ||
+          latest.state !== poll.state ||
+          latest.progress !== poll.progress ||
+          latest.stage_message !== poll.stage_message ||
+          Boolean(latest.cancel_requested) !== Boolean(poll.cancel_requested);
         latest = poll;
         setGenState((s) => ({
           ...s,
           state: poll.state === "completed" ? "validating_output" : poll.state,
-          progress: poll.progress || 0,
-          framesDone: poll.frames_done || 0,
-          framesTotal: poll.frames_total,
-          fps: poll.fps,
-          eta: poll.eta_seconds,
+          stale: changed ? false : s.stale,
+          updated: changed ? performance.now() : s.updated,
+          progress: poll.progress ?? null,
+          framesDone: poll.frames_done ?? null,
+          framesTotal: poll.frames_total ?? null,
+          fps: poll.fps ?? null,
+          eta: poll.eta_seconds ?? null,
           device: poll.active_device || s.device,
           provider: poll.execution_provider || s.provider,
+          onBattery: poll.on_battery === true,
           skipped: poll.skipped_frames || 0,
+          replaced: poll.replaced_frames || 0,
+          elapsed: poll.elapsed_ms ?? null,
           uncertain: poll.uncertain_frames || 0,
           message:
             poll.state === "completed"
               ? "Checking generated video…"
-              : STAGE_LABELS[poll.state] || poll.state,
+              : poll.stage_message || formatStage(poll.state),
         }));
       }
 
       if (ctrl.signal.aborted) return;
 
       if (latest.state === "cancelled") {
+        update({ pendingGeneration: null });
         setGenState((s) => ({
           ...s,
           busy: false,
@@ -808,26 +1136,38 @@ export default function Studio({ p, update, modal, store, tell }) {
         return;
       }
 
-      if (latest.state === "failed") {
+      if (latest.state !== "completed") {
         throw new Error(latest.error_message || "Video generation failed.");
       }
 
+      if (
+        latest.id !== jobId ||
+        (latest.start_sec != null &&
+          Math.abs(latest.start_sec - p.start) > 0.001) ||
+        (latest.end_sec != null && Math.abs(latest.end_sec - p.end) > 0.001)
+      )
+        throw Error("Preview no longer matches this trim.");
       if (!latest.output_url || !(latest.replaced_frames > 0)) {
         throw new Error("Generation finished without a valid output video.");
       }
 
       setGenState((s) => ({
         ...s,
-        progress: 0.99,
+        state: "validating_output",
+        stale: false,
+        updated: performance.now(),
+        progress: 1,
         message: "Loading generated preview video…",
       }));
+      // Keep the completed id if transferring the preview is interrupted.
       const { data: mp4Blob } = await downloadOutput(jobId, ctrl.signal);
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
 
       await verifyPreview(mp4Blob, ctrl.signal);
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
       update({
         generatedVideo: mp4Blob,
+        pendingGeneration: null,
         generatedJob: latest,
         generatedStart: p.start || 0,
       });
@@ -837,55 +1177,101 @@ export default function Studio({ p, update, modal, store, tell }) {
         jobId,
         state: "completed",
         progress: 1,
-        framesDone: latest.frames_done || 0,
-        framesTotal: latest.frames_total || 0,
-        fps: latest.fps,
+        framesDone: latest.frames_done ?? 0,
+        framesTotal: latest.frames_total ?? 0,
+        fps: latest.fps ?? null,
         eta: 0,
+        elapsed: latest.elapsed_ms ?? null,
         device: latest.active_device,
         provider: latest.execution_provider,
         skipped: latest.skipped_frames || 0,
+        replaced: latest.replaced_frames || 0,
         uncertain: latest.uncertain_frames || 0,
+        stale: false,
+        cancelling: false,
+        updated: performance.now(),
         message: `Generated ${latest.replaced_frames}/${latest.frames_done} replaced frames (${deviceLabel(latest.active_device, latest.execution_provider)})`,
         error: "",
       });
-      tell("AI face replacement preview ready");
     } catch (e) {
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
+      const uncertain = e.status === 0 || e.status >= 500;
+      const inaccessible = [401, 403, 404, 410].includes(e.status);
+      if (inaccessible) {
+        update({
+          generatedVideo: null,
+          generatedJob: null,
+          pendingGeneration: null,
+          submittingProject: null,
+        });
+      } else if (!uncertain) {
+        update({ pendingGeneration: null, submittingProject: null });
+      }
       setGenState((s) => ({
         ...s,
         busy: false,
+        stale: false,
+        cancelling: false,
         state: "failed",
-        error: e?.message || "Video generation failed.",
+        error: uncertain
+          ? "Connection interrupted. Check Processing before continuing."
+          : inaccessible
+            ? "An upload or saved job is unavailable. Reanalyze the source and validate the portrait again."
+            : e?.message || "Video generation failed.",
         message: "",
       }));
+    } finally {
+      if (genRunSeq.current === runSeq) {
+        submitting.current = false;
+      }
     }
   }
 
   async function stopGeneration() {
-    const jid = activeGenId.current;
-    if (jid) {
-      try {
-        await cancelJob(jid, "user_requested");
-        setGenState((s) => ({
-          ...s,
-          message: "Waiting for the render to stop…",
-        }));
-      } catch {
-        tell(
-          "Cancellation was not confirmed. Check generation progress and retry.",
-        );
-      }
-      return;
+    const jid = activeGenId.current,
+      ctrl = genAbort.current;
+    if (!jid || cancelSent.current) return;
+    cancelSent.current = true;
+    setGenState((s) => ({ ...s, cancelling: true }));
+    try {
+      await cancelJob(jid, "user_requested", ctrl.signal);
+    } catch {
+      if (ctrl.signal.aborted || activeGenId.current !== jid) return;
+      cancelSent.current = false;
+      setGenState((s) => ({ ...s, cancelling: false }));
+      tell("Cancellation unconfirmed. Check Processing and retry.");
     }
-    genAbort.current?.abort();
-    setGenState((s) => ({
-      ...s,
-      busy: false,
-      state: "cancelled",
-      message: "Generation cancelled.",
-    }));
   }
-
+  const [revoking, setRevoking] = useState(false);
+  const [withdrawError, withdrawFailed] = useState("");
+  async function withdraw() {
+    const id = p.serverProjectId;
+    if (
+      id &&
+      !window.confirm(
+        "Withdraw permission for this snapshot and stop access to its previews and exports?",
+      )
+    )
+      return;
+    update({
+      consent: false,
+      generatedJob: null,
+      generatedVideo: null,
+      reviewed: false,
+    });
+    if (!id) return;
+    setRevoking(true);
+    withdrawFailed("");
+    try {
+      const { data } = await patchProject(id, { consent: false });
+      if (data.consent !== false) throw Error();
+      tell("Permission withdrawn for this server snapshot.");
+    } catch {
+      withdrawFailed("Server withdrawal unconfirmed. Reconnect and retry.");
+    } finally {
+      setRevoking(false);
+    }
+  }
   const setting = (key, v) => update({ settings: { ...p.settings, [key]: v } });
 
   const hasInvalidAssignedRef = hasTracks
@@ -904,12 +1290,16 @@ export default function Studio({ p, update, modal, store, tell }) {
     : false;
 
   const canGenerate = Boolean(
+    !p.pendingGeneration &&
+    !p.submittingProject &&
+    !p.pendingDetection && !p.pendingScan &&
     p.video &&
     p.consent &&
     p.detectionId &&
     hasTracks &&
     hasAssignedTrack &&
     !hasInvalidAssignedRef &&
+    (!native512 || has512) &&
     !refChecking &&
     (p.settings["Identity strength"] ?? 85) > 0 &&
     caps?.replacement_available &&
@@ -928,26 +1318,202 @@ export default function Studio({ p, update, modal, store, tell }) {
   );
   const readinessMessage = !p.video
     ? "Add a video to start"
-    : !p.consent
-      ? "Confirm media permission"
-      : !caps
-        ? caps===undefined?"Checking local engine…":"Local backend offline"
-        : !caps.replacement_available
-          ? "Replacement model unavailable"
-          : !p.detectionId || !hasTracks
-            ? "Analyze video to detect target faces"
-            : !hasAssignedTrack
-              ? "Assign a reference portrait to a detected face"
-              : hasInvalidAssignedRef
-                ? "Validate or select a reference face"
-                : genState.busy
-                  ? `${genState.message}${genState.framesTotal ? ` (${genState.framesDone}/${genState.framesTotal})` : ""}`
-                  : p.generatedJob
-                    ? `Preview ready · ${p.generatedJob.replaced_frames}/${p.generatedJob.frames_done} frames · ${p.generatedJob.audio_preserved ? "Audio preserved" : "No audio"}`
-                    : "Ready to generate";
+    : p.generatedJob && !p.generatedVideo
+      ? "Checking preview access…"
+      : p.generatedJob
+        ? "Preview ready · " +
+          p.generatedJob.replaced_frames +
+          " of " +
+          p.generatedJob.frames_done +
+          " frames replaced"
+        : genState.busy
+          ? genState.message
+          : !p.consent
+            ? "Confirm permission in Media"
+            : !caps
+              ? caps === undefined
+                ? "Checking local engine…"
+                : "Local backend offline"
+              : !caps.replacement_available
+                ? "Replacement model unavailable"
+                : !p.detectionId || !hasTracks
+                  ? "Analyze video to detect target faces"
+                  : !hasAssignedTrack
+                    ? "Assign a reference portrait to a detected face"
+                    : hasInvalidAssignedRef
+                      ? "Validate or select a reference face"
+                      : (p.settings["Identity strength"] ?? 85) === 0
+                        ? "Raise identity strength to generate"
+                        : "Ready to generate";
 
+  const locked = !!(
+    revoking ||
+    genState.busy ||
+    detState.busy ||
+    p.pendingGeneration ||
+    p.submittingProject ||
+    p.pendingDetection || p.pendingScan
+  );
+  const liveGen = formatLiveProgress(genState, {
+    kind: "generation",
+    stale: genState.stale,
+    cancelling: genState.cancelling,
+  });
+  const stageAnnouncement = genState.busy
+    ? liveGen.cancelling
+      ? "Cancellation requested"
+      : liveGen.isStale
+        ? "Progress update delayed. Waiting for local engine."
+        : liveGen.isFinalizing
+          ? formatStage(liveGen.state)
+          : formatStage(liveGen.state)
+    : detState.busy
+      ? detState.cancelling
+        ? "Cancellation requested"
+        : detState.stale
+          ? "Analysis update delayed"
+          : formatStage(detState.status)
+      : refChecking
+        ? "Validating portrait"
+        : genState.error ||
+          (genState.state === "cancelled"
+            ? "Generation cancelled"
+            : readinessMessage);
+  const nextStep = !p.video
+    ? 0
+    : !p.consent
+      ? 6
+      : !hasTracks
+        ? 1
+        : !activeTrack && !hasAssignedTrack
+          ? 2
+          : !hasAssignedTrack
+            ? 3
+            : hasInvalidAssignedRef
+              ? 4
+              : 5;
+  function visit(i) {
+    if (i === 9) {
+      location.hash = "export";
+      return;
+    }
+    const panel = i === 5 || i === 7 ? "Settings" : "Media";
+    choose(panel);
+
+    const selectors = [
+      ".media",
+      ".detect-box",
+      ".detected-faces",
+      ".media:last-of-type",
+      ".ref-validation",
+      ".engine-status",
+      ".consent",
+      ".run",
+      ".viewer",
+    ];
+    requestAnimationFrame(() => {
+      const el =
+        i === 3
+          ? document.querySelectorAll(".editor .media")[1]
+          : document.querySelector(".editor " + selectors[i]);
+      if (i === 5)
+        document.querySelector(".fine-tune")?.setAttribute("open", "");
+      el?.scrollIntoView({ block: "center" });
+      el?.querySelector(
+        "button:not(:disabled),select,input:not([hidden])",
+      )?.focus({ preventScroll: true });
+    });
+  }
+  const sourceMedia = (
+    <>
+      {" "}
+      <Media limit={caps?.video_limit_bytes}
+        video
+        dirty={dirty}
+        file={p.video}
+        thumb={p.thumb}
+        disabled={locked || refChecking || loading}
+        change={(video, meta) => {
+          detAbort.current?.abort();
+          refAbort.current?.abort();
+          setRefChecking(false);
+          genAbort.current?.abort();
+          setDetState({
+            busy: false,
+            jobId: null,
+            status: "idle",
+            progress: 0,
+            message: "",
+            error: "",
+          });
+          setGenState((s) => ({
+            ...s,
+            busy: false,
+            state: "idle",
+            error: "",
+            message: "",
+          }));
+          update({
+            video,
+            refs: [null, null],
+            syntheticDemo: false,
+            active: 0,
+            consent: false,
+            thumb: null,
+            duration: 0,
+            end: 0,
+            start: 0,
+            dimensions: "",
+            serverVideoId: null,
+            serverRefIds: {},
+            tracks: [],
+            frames: [],
+            sceneCuts: [],
+            detectionId: null,
+            detectionBenchmark: null,
+            generatedVideo: null,
+            generatedJob: null,
+            activeTrackId: null,
+            refsByTrack: {},
+            refValidation: {},
+            ...meta,
+            ...(!p.video &&
+            meta &&
+            p.duration &&
+            p.duration === meta.duration &&
+            p.dimensions === meta.dimensions
+              ? { start: p.start, end: p.end }
+              : {}),
+          });
+        }}
+      />
+      {!p.video && !p.refs.some(Boolean) && (
+        <button
+          disabled={loading || locked}
+          className="sample"
+          onClick={sample}
+        >
+          {loading ? "Loading…" : "Try synthetic sample"}
+        </button>
+      )}
+    </>
+  );
+  const empty = (
+    <section className="import-stage">
+      <div className="import-card">
+        <span className="local-label">Local Research Preview</span>
+        <h2>New Face. Same Motion.</h2>
+        <p>
+          {p.duration
+            ? "Edits restored. Reselect the source to continue."
+            : "Start with a video you have permission to edit."}
+        </p>
+        {sourceMedia}
+      </div>
+    </section>
+  );
   return (
-    <main className="editor">
+    <main className={"editor" + (!p.video ? " is-empty" : "")+ (genState.busy?" generating":"")}>
       <div className="bar row">
         <input
           aria-label="Project name"
@@ -958,411 +1524,590 @@ export default function Studio({ p, update, modal, store, tell }) {
         {caps && (
           <span className="device-pill" title={caps.active_execution_provider}>
             <Cpu />
-            {p.detectionBenchmark?.detection_provider || "Local analysis"}
+            {deviceLabel(
+              null,
+              genState.provider ||
+                p.generatedJob?.execution_provider ||
+                caps.active_execution_provider,
+            )}
           </span>
         )}
+        {caps === null && (
+          <button onClick={() => reconnect((v) => v + 1)}>
+            Reconnect engine
+          </button>
+        )}
+        <small
+          role="status"
+          className="save-indicator"
+          data-save-state={
+            /failed|unavailable/i.test(saveState)
+              ? "error"
+              : /saving/i.test(saveState)
+                ? "saving"
+                : /unsaved/i.test(saveState)
+                  ? "unsaved"
+                  : /saved/i.test(saveState)
+                    ? "saved"
+                    : "idle"
+          }
+        >
+          {saveState}
+        </small>
+        <button
+          title="Undo settings or trim"
+          disabled={!canUndo || locked}
+          onClick={() => travel(true)}
+        >
+          Undo
+        </button>
+        <button
+          title="Redo settings or trim"
+          disabled={!canRedo || locked}
+          onClick={() => travel(false)}
+        >
+          Redo
+        </button>
+        <button
+          onClick={() =>
+            modal(
+              <Processing
+                p={p}
+                close={() => modal(null)}
+                retry={(det) => (det ? analyzeVideo() : generateVideo())}
+              />,
+            )
+          }
+        >
+          Processing
+        </button>
         <button title="Save draft" onClick={() => store(p)}>
           <Save />
           Save draft
         </button>
-        <a className="btn primary" href="#export">
+        <a
+          className={"btn" + (p.generatedVideo ? " primary" : "")}
+          href="#export"
+        >
           Export <ArrowRight />
         </a>
       </div>
       <div className="workspace">
-        <aside inert={genState.busy} className={tab === "Media" ? "shown" : ""}>
+        <div
+          className="inspector-tabs segments"
+          role="group"
+          aria-label="Studio tools"
+        >
+          {["Media", "Settings"].map((t) => (
+            <button key={t} aria-pressed={tab === t} onClick={() => choose(t)}>
+              {t === "Media" ? <Film /> : <SlidersHorizontal />}
+              {t}
+            </button>
+          ))}
+        </div>
+        <aside
+          inert={
+            !!(genState.busy || p.pendingGeneration || p.submittingProject)
+          }
+          className={tab === "Media" ? "shown" : ""}
+        >
           <h3>
             <Film />
-            Media inputs
+            {p.video ? "Media inputs" : "Your workflow"}
           </h3>
-          <Media
-            video
-            file={p.video}
-            change={(video, meta) => {
-              detAbort.current?.abort();
-              refAbort.current?.abort();
-              setRefChecking(false);
-              genAbort.current?.abort();
-              setDetState({
-                busy: false,
-                jobId: null,
-                status: "idle",
-                progress: 0,
-                message: "",
-                error: "",
-              });
-              setGenState((s) => ({
-                ...s,
-                busy: false,
-                state: "idle",
-                error: "",
-                message: "",
-              }));
-              update({
-                video,
-                refs: [null, null],
-                syntheticDemo: false,
-                active: 0,
-                consent: false,
-                thumb: null,
-                duration: 0,
-                end: 0,
-                start: 0,
-                dimensions: "",
-                serverVideoId: null,
-                serverRefIds: {},
-                tracks: [],
-                frames: [],
-                sceneCuts: [],
-                detectionId: null,
-                detectionBenchmark: null,
-                generatedVideo: null,
-                generatedJob: null,
-                activeTrackId: null,
-                refsByTrack: {},
-                refValidation: {},
-                ...meta,
-              });
-            }}
-          />
-          {!p.video && !p.refs.some(Boolean) && (
-            <button disabled={loading} className="sample" onClick={sample}>
-              {loading ? "Loading…" : "Try synthetic sample"}
-            </button>
-          )}
-          <small>{p.dimensions}</small>
-
-          <label className="consent">
-            <input
-              type="checkbox"
-              checked={!!p.consent}
-              onChange={(e) => update({ consent: e.target.checked })}
-            />
-            I have permission from everyone shown to use the video and assigned
-            portraits for this AI transformation. I will not use it for fraud, deceptive impersonation or nonconsensual intimate content.
-          </label>
-
+          {p.video && sourceMedia}
           {p.video && (
-            <div className="detect-box">
-              <details className="analysis-options">
-                <summary>Analysis settings</summary>
-                {Object.entries({
-                  device: ["auto", "cpu", "dml", "cuda"],
-                  max_dim: [320, 480, 640, 960, 1280],
-                  min_face: [12, 16, 24, 32, 48, 64, 96],
-                  score_threshold: [0.5, 0.62, 0.7, 0.8, 0.9],
-                  sample_fps: ["Adaptive", 2, 5, 8, 12, 24, 30],
-                }).map(([key, opts]) => (
-                  <label key={key} className="spread">
-                    {
-                      {
-                        device: "Device",
-                        max_dim: "Input edge (px)",
-                        min_face: "Min face (px)",
-                        score_threshold: "Confidence",
-                        sample_fps: "Sample fps",
-                      }[key]
-                    }
-                    <select
-                      disabled={detState.busy}
-                      value={analysisOptions[key] ?? "Adaptive"}
-                      onChange={(e) =>
-                        configure({
-                          ...analysisOptions,
-                          [key]:
-                            key === "device"
-                              ? e.target.value
-                              : e.target.value === "Adaptive"
-                                ? undefined
-                                : Number(e.target.value),
-                        })
-                      }
-                    >
-                      {opts.map((o) => (
-                        <option key={o}>{o}</option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-                <small>
-                  Uses the current trim. Reanalyzing clears previous
-                  assignments.
-                </small>
-              </details>
-              <div className="row spread">
-                <button
-                  className="primary analyze-btn"
-                  disabled={
-                    detState.busy || genState.busy || !p.consent || refChecking
-                  }
-                  onClick={analyzeVideo}
-                >
-                  <ScanFace />
-                  {detState.busy
-                    ? "Analyzing…"
-                    : hasTracks
-                      ? "Re-analyze video"
-                      : "Analyze video"}
-                </button>
-                {detState.busy && (
-                  <button className="cancel-btn" onClick={stopAnalysis}>
-                    Cancel
-                  </button>
-                )}
-              </div>
-              {detState.busy && (
-                <progress value={detState.progress || undefined} max={1} />
-              )}
-              {detState.message && (
-                <small role="status" className="detect-msg">
-                  {detState.message}
-                </small>
-              )}
-              {p.detectionBenchmark?.detection_provider && !detState.busy && (
-                <small>
-                  Detector · {p.detectionBenchmark.detection_provider}
-                </small>
-              )}
-              {detState.error && <p role="alert">{detState.error}</p>}
-              {!p.consent && !hasTracks && (
-                <small className="detect-hint">
-                  Confirm permission above to run local face detection.
-                </small>
-              )}
-            </div>
+            <small>
+              {p.dimensions} · {p.duration?.toFixed(2)} s ·{" "}
+              {(p.video.size / 1048576).toFixed(2)} MiB{" "}
+              {p.sourceFps ? " · " + p.sourceFps.toFixed(2) + " fps playback" : ""}
+            </small>
+          )}
+          {uploadRatio != null && (
+            <label>
+              Uploading {Math.round(uploadRatio * 100)}%
+              <progress max="1" value={uploadRatio} />
+            </label>
           )}
 
-          <h4>Face mapping</h4>
-          <div className="segments">
-            {["Single", "Multiple"].map((t, i) => (
-              <button
-                key={t}
-                aria-pressed={p.multiple === !!i}
-                onClick={() => update({ multiple: !!i })}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-
-          {hasTracks ? (
-            <>
-              <p className="detect-meta">
-                {tracks.length} detected track{tracks.length === 1 ? "" : "s"}
-                {p.detectionBenchmark?.frames_analyzed
-                  ? ` · ${p.detectionBenchmark.frames_analyzed} frames`
-                  : ""}
-              </p>
-              <div className="faces detected-faces">
-                {tracks.map((t) => {
-                  const selected = activeTrackId === t.track_id;
-                  const assigned = Boolean(refsByTrack[t.track_id]);
-                  const uncertain =
-                    t.uncertainty_score > 0.28 ||
-                    (t.quality_flags && t.quality_flags.length > 0);
-                  return (
-                    <button
-                      key={t.track_id}
-                      aria-pressed={selected}
-                      onClick={() => update({ activeTrackId: t.track_id })}
-                      title={`${t.label} (${t.track_id}) · ${Math.round(t.confidence * 100)}% conf · ${t.appearance_count} frames`}
-                    >
-                      <TrackThumb blob={t.thumbBlob} alt={t.label} />
-                      <span>{t.label}</span>
-                      <small>{Math.round(t.confidence * 100)}%</small>
-                      {assigned && <Check className="assigned-icon" />}
-                      {uncertain && (
-                        <AlertTriangle
-                          className="warn-icon"
-                          aria-label="Tracking uncertainty"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              {activeTrack && (
-                <small className="track-detail">
-                  {activeTrack.track_id} · {activeTrack.total_duration}s visible
-                  {activeTrack.pose
-                    ? ` · yaw ${Math.round(activeTrack.pose.yaw)}°`
-                    : ""}
-                  {activeTrack.quality_flags?.length
-                    ? ` · ${activeTrack.quality_flags.join(", ").replaceAll("_", " ")}`
-                    : ""}
+          {!p.video ? (
+            <ol className="guide">
+              <li>
+                Choose your clip
+                <small>Review the source and set the in and out points.</small>
+              </li>
+              <li>
+                Select a face
+                <small>
+                  Confirm permission, analyze the clip and choose the intended
+                  person.
                 </small>
-              )}
-            </>
+              </li>
+              <li>
+                Assign a portrait
+                <small>
+                  Validate each reference and review the assignments.
+                </small>
+              </li>
+              <li>
+                Generate and compare
+                <small>
+                  Check motion and disclosure before exporting an MP4.
+                </small>
+              </li>
+            </ol>
           ) : (
-            <p className="detect-meta">
-              No faces analyzed yet · Run Analyze video to detect real tracks
-            </p>
-          )}
-
-          {hasTracks && (
             <>
-              <h4>
-                Reference for{" "}
-                {activeTrack ? activeTrack.label : "analyzed track"}
-              </h4>
-              <Media
-                key={activeTrackId || p.active}
-                file={currentRefFile}
-                change={(file) => {
-                  refAbort.current?.abort();
-                  setRefChecking(false);
-                  const targetKey = activeTrackId || "slot-" + p.active;
-                  const nextVal = { ...(p.refValidation || {}) };
-                  const nextRefIds = { ...(p.serverRefIds || {}) };
-                  delete nextVal[targetKey];
-                  delete nextRefIds[targetKey];
-                  if (hasTracks && activeTrackId) {
-                    const nextMap = { ...refsByTrack };
-                    if (file) nextMap[activeTrackId] = file;
-                    else delete nextMap[activeTrackId];
-                    update({
-                      consent: false,
-                      refsByTrack: nextMap,
-                      refValidation: nextVal,
-                      serverRefIds: nextRefIds,
-                    });
-                  } else {
-                    update({
-                      consent: false,
-                      refs: p.refs.map((r, i) => (i === p.active ? file : r)),
-                      refValidation: nextVal,
-                      serverRefIds: nextRefIds,
-                    });
+              <label className="consent">
+                <input
+                  type="checkbox"
+                  disabled={locked || refChecking}
+                  checked={!!p.consent}
+                  onChange={(e) =>
+                    e.target.checked ? update({ consent: true }) : withdraw()
                   }
-                }}
-              />
-
-              {currentRefFile && (
-                <div className="ref-validation">
-                  {refChecking ? (
-                    <small role="status">Validating reference portrait…</small>
-                  ) : currentValidation ? (
-                    <div
-                      className={
-                        "val-card " +
-                        (currentValidation.valid === false
-                          ? "val-error"
-                          : currentValidation.issues?.length
-                            ? "val-warn"
-                            : "val-ok")
-                      }
-                    >
-                      <div className="val-head">
-                        {currentValidation.valid === false ? (
-                          <XCircle />
-                        ) : currentValidation.issues?.length ? (
-                          <AlertTriangle />
-                        ) : (
-                          <CheckCircle2 />
-                        )}
-                        <span>
-                          {currentValidation.valid === false
-                            ? currentValidation.selection_required
-                              ? "Choose a portrait face"
-                              : "Portrait rejected"
-                            : currentValidation.restored
-                              ? "Saved portrait assignment"
-                              : currentValidation.offline
-                                ? "Validation unavailable"
-                                : `Valid portrait · ${Math.round((currentValidation.quality?.score || 0) * 100)}% quality`}
-                        </span>
-                      </div>
-                      {currentValidation.offline && p.consent && (
-                        <button
-                          className="sample"
-                          onClick={() =>
-                            runReferenceValidation(
-                              currentRefFile,
-                              activeTrackId,
-                            )
+                />
+                I have permission from everyone shown to use the video and
+                assigned portraits for this AI transformation. I will not use it
+                for fraud, deceptive impersonation, harassment, identity misuse
+                or nonconsensual intimate content. Morphix cannot verify
+                consent.
+              </label>
+              {withdrawError && <p role="alert">{withdrawError}</p>}
+              {p.serverProjectId && (p.generatedJob || withdrawError) && (
+                <button className="remove" disabled={locked} onClick={withdraw}>
+                  Withdraw snapshot permission
+                </button>
+              )}
+              {p.video && (
+                <div className="detect-box">
+                  <details className="analysis-options">
+                    <summary>Analysis settings</summary>
+                    {Object.entries({
+                      device: [
+                        "auto",
+                        "cpu",
+                        ...(caps?.dml_runtime_verified ? ["dml"] : []),
+                        ...(caps?.cuda_runtime_verified ? ["cuda"] : []),
+                      ],
+                      max_dim: [320, 480, 640, 960, 1280],
+                      min_face: [12, 16, 24, 32, 48, 64, 96],
+                      score_threshold: [0.5, 0.62, 0.7, 0.8, 0.9],
+                      sample_fps: ["Adaptive", 2, 5, 8, 12, 24, 30],
+                    }).map(([key, opts]) => (
+                      <label key={key} className="spread">
+                        {
+                          {
+                            device: "Device",
+                            max_dim: "Input edge (px)",
+                            min_face: "Min face (px)",
+                            score_threshold: "Confidence",
+                            sample_fps: "Sample fps",
+                          }[key]
+                        }
+                        <select
+                          disabled={detState.busy}
+                          value={analysisOptions[key] ?? "Adaptive"}
+                          onChange={(e) =>
+                            configure({
+                              ...analysisOptions,
+                              [key]:
+                                key === "device"
+                                  ? e.target.value
+                                  : e.target.value === "Adaptive"
+                                    ? undefined
+                                    : Number(e.target.value),
+                            })
                           }
                         >
-                          Retry portrait analysis
-                        </button>
-                      )}
-                      {currentValidation.face_count > 1 && (
-                        <PortraitChoice
-                          file={currentRefFile}
-                          analysis={currentValidation}
-                          choose={(index) =>
-                            runReferenceValidation(
-                              currentRefFile,
-                              activeTrackId || "slot-" + p.active,
-                              p.consent,
-                              index,
-                              currentValidation.media_id,
-                            )
-                          }
-                          disabled={!p.consent}
-                        />
-                      )}
-                      {currentValidation.quality?.face_width > 0 && (
-                        <small>
-                          {currentValidation.quality.face_width}×
-                          {currentValidation.quality.face_height}px
-                          {currentValidation.quality.landmarks_detected
-                            ? ` · ${currentValidation.quality.dense_landmark_count} landmarks`
-                            : ""}
-                          {currentValidation.quality.pose
-                            ? ` · yaw ${Math.round(currentValidation.quality.pose.yaw)}°`
-                            : ""}
-                        </small>
-                      )}
-                      {(currentValidation.issues || []).map((iss, idx) => (
-                        <small key={idx} className="val-issue">
-                          {iss.message}
-                        </small>
-                      ))}
-                    </div>
-                  ) : (
-                    p.consent && (
+                          {opts.map((o) => (
+                            <option key={o}>{o}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                    <small>
+                      Uses the current trim. Reanalyzing clears previous
+                      assignments.
+                    </small>
+                  </details>
+                  <div className="row spread">
+                    <button
+                      className="primary analyze-btn"
+                      disabled={
+                        detState.busy ||
+                        genState.busy ||
+                        (!p.consent && !p.pendingDetection && !p.pendingScan) ||
+                        refChecking
+                      }
+                      onClick={() => analyzeVideo(p.pendingDetection)}
+                    >
+                      <ScanFace />
+                      {detState.busy
+                        ? "Analyzing…"
+                        : p.pendingDetection || p.pendingScan
+                          ? "Reconnect analysis"
+                          : hasTracks
+                            ? "Re-analyze video"
+                            : "Analyze video"}
+                    </button>
+                    {detState.busy && (
                       <button
-                        className="sample"
-                        onClick={() =>
-                          runReferenceValidation(
-                            currentRefFile,
-                            activeTrackId || "slot-" + p.active,
-                            true,
-                          )
-                        }
+                        disabled={!detState.jobId || detState.cancelling}
+                        className="cancel-btn"
+                        onClick={stopAnalysis}
                       >
-                        Validate reference portrait
+                        Cancel
                       </button>
-                    )
+                    )}
+                  </div>
+                  {detState.busy && (
+                    <progress aria-label="Analysis progress" value={detState.stale ? undefined : detState.progress || undefined} max={1} />
+                  )}
+                  {detState.message && (
+                    <small className={"detect-msg" + (detState.stale ? " is-stale" : "")}>
+                      {detState.cancelling
+                        ? "Cancellation requested"
+                        : detState.stale ? "Waiting for updated analysis…" : detState.message}
+                    </small>
+                  )}
+                  {p.detectionBenchmark?.detection_provider &&
+                    !detState.busy && (
+                      <small>
+                        Detector · {p.detectionBenchmark.detection_provider}
+                      </small>
+                    )}
+                  {detState.error && <p role="alert">{detState.error}</p>}
+                  {!p.consent && !hasTracks && (
+                    <small className="detect-hint">
+                      Confirm permission above to run local face detection.
+                    </small>
                   )}
                 </div>
               )}
+
+              <h4>Face mapping</h4>
+              <div className="segments">
+                {["Single", "Multiple"].map((t, i) => (
+                  <button
+                    key={t}
+                    aria-pressed={p.multiple === !!i}
+                    disabled={locked || refChecking}
+                    onClick={() => update({ multiple: !!i })}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+
+              {hasTracks ? (
+                <>
+                  <p className="detect-meta">
+                    {tracks.length} detected track
+                    {tracks.length === 1 ? "" : "s"}
+                    {p.detectionBenchmark?.frames_analyzed
+                      ? ` · ${p.detectionBenchmark.frames_analyzed} frames`
+                      : ""}
+                  </p>
+                  <div className="faces detected-faces">
+                    {tracks.map((t) => {
+                      const selected = activeTrackId === t.track_id;
+                      const assigned = Boolean(
+                        refsByTrack[t.track_id] && (p.multiple || selected),
+                      );
+                      const uncertain =
+                        t.uncertainty_score > 0.28 ||
+                        (t.quality_flags && t.quality_flags.length > 0);
+                      return (
+                        <button
+                          key={t.track_id}
+                          aria-pressed={selected}
+                          disabled={locked || refChecking}
+                          onClick={() => {
+                            if (
+                              p.syntheticDemo &&
+                              p.refs[0] &&
+                              !refsByTrack[t.track_id]
+                            ) {
+                              update({
+                                activeTrackId: t.track_id,
+                                refsByTrack: {
+                                  ...refsByTrack,
+                                  [t.track_id]: p.refs[0],
+                                },
+                              });
+                              if (p.consent)
+                                runReferenceValidation(
+                                  p.refs[0],
+                                  t.track_id,
+                                  true,
+                                );
+                            } else update({ activeTrackId: t.track_id });
+                          }}
+                          title={`${t.label} (${t.track_id}) · ${Math.round(t.confidence * 100)}% conf · ${t.appearance_count} frames`}
+                        >
+                          <TrackThumb blob={t.thumbBlob} alt={t.label} />
+                          <span>{t.label}</span>
+                          <small>{Math.round(t.confidence * 100)}%</small>
+                          {assigned && <Check className="assigned-icon" />}
+                          {uncertain && (
+                            <AlertTriangle
+                              className="warn-icon"
+                              aria-label="Tracking uncertainty"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeTrack && (
+                    <small className="track-detail">
+                      {activeTrack.track_id} · {activeTrack.total_duration}s
+                      visible ·{" "}
+                      {Math.round(activeTrack.uncertainty_score * 100)}%
+                      uncertainty ·{" "}
+                      {currentRefFile
+                        ? currentValidation?.valid
+                          ? "Assigned"
+                          : "Needs validation"
+                        : "Unassigned"}
+                      {activeTrack.pose
+                        ? ` · yaw ${Math.round(activeTrack.pose.yaw)}°`
+                        : ""}
+                      {activeTrack.quality_flags?.length
+                        ? ` · ${activeTrack.quality_flags.join(", ").replaceAll("_", " ")}`
+                        : ""}
+                    </small>
+                  )}
+                </>
+              ) : (
+                <p className="detect-meta">
+                  No faces analyzed yet · Run Analyze video to detect real
+                  tracks
+                </p>
+              )}
+
+              {hasTracks && !activeTrack && (
+                <small role="status">
+                  Choose an authorized target to add a portrait. Uncertain
+                  frames may be skipped.
+                </small>
+              )}
+              {activeTrack && (
+                <>
+                  <h4>
+                    Reference for{" "}
+                    {activeTrack ? activeTrack.label : "analyzed track"}
+                  </h4>
+                  <Media limit={caps?.reference_limit_bytes}
+                    key={activeTrackId || p.active}
+                    dirty={dirty}
+                    file={currentRefFile}
+                    disabled={locked || refChecking}
+                    change={(file) => {
+                      refAbort.current?.abort();
+                      setRefChecking(false);
+                      const targetKey = activeTrackId || "slot-" + p.active;
+                      const nextVal = { ...(p.refValidation || {}) };
+                      const nextRefIds = { ...(p.serverRefIds || {}) };
+                      delete nextVal[targetKey];
+                      delete nextRefIds[targetKey];
+                      if (hasTracks && activeTrackId) {
+                        const nextMap = { ...refsByTrack };
+                        if (file) nextMap[activeTrackId] = file;
+                        else delete nextMap[activeTrackId];
+                        update({
+                          consent: false,
+                          refsByTrack: nextMap,
+                          refValidation: nextVal,
+                          serverRefIds: nextRefIds,
+                        });
+                      } else {
+                        update({
+                          consent: false,
+                          refs: p.refs.map((r, i) =>
+                            i === p.active ? file : r,
+                          ),
+                          refValidation: nextVal,
+                          serverRefIds: nextRefIds,
+                        });
+                      }
+                    }}
+                  />
+
+                  {currentRefFile && (
+                    <div className="ref-validation">
+                      {!p.consent && !currentValidation?.valid && (
+                        <button className="sample" onClick={() => visit(6)}>
+                          Confirm permission to validate
+                        </button>
+                      )}
+                      {currentValidation?.face_count != null && (
+                        <small>
+                          {currentValidation.face_count}{" "}
+                          {currentValidation.face_count === 1
+                            ? "face"
+                            : "faces"}{" "}
+                          in reference
+                        </small>
+                      )}
+                      {refChecking ? (
+                        <small role="status">
+                          Validating reference portrait…
+                        </small>
+                      ) : currentValidation ? (
+                        <div
+                          className={
+                            "val-card " +
+                            (currentValidation.valid === false
+                              ? "val-error"
+                              : currentValidation.issues?.length
+                                ? "val-warn"
+                                : "val-ok")
+                          }
+                        >
+                          <div className="val-head">
+                            {currentValidation.valid === false ? (
+                              <XCircle />
+                            ) : currentValidation.issues?.length ? (
+                              <AlertTriangle />
+                            ) : (
+                              <CheckCircle2 />
+                            )}
+                            <span>
+                              {currentValidation.valid === false
+                                ? currentValidation.selection_required
+                                  ? "Choose a portrait face"
+                                  : "Portrait rejected"
+                                : currentValidation.restored
+                                  ? "Saved portrait assignment"
+                                  : currentValidation.offline
+                                    ? "Validation unavailable"
+                                    : currentValidation.quality?.score > 0
+                                      ? `Valid portrait · ${Math.round(currentValidation.quality.score * 100)}% quality`
+                                      : "Valid portrait"}
+                            </span>
+                          </div>
+                          {currentValidation.offline && p.consent && (
+                            <button
+                              className="sample"
+                              onClick={() =>
+                                runReferenceValidation(
+                                  currentRefFile,
+                                  activeTrackId,
+                                )
+                              }
+                            >
+                              Retry portrait analysis
+                            </button>
+                          )}
+                          {currentValidation.face_count > 1 && (
+                            <PortraitChoice
+                              file={currentRefFile}
+                              analysis={currentValidation}
+                              choose={(index) =>
+                                runReferenceValidation(
+                                  currentRefFile,
+                                  activeTrackId || "slot-" + p.active,
+                                  p.consent,
+                                  index,
+                                  currentValidation.media_id,
+                                )
+                              }
+                              disabled={!p.consent}
+                            />
+                          )}
+                          {currentValidation.quality?.face_width > 0 && (
+                            <small>
+                              {currentValidation.quality.face_width}×
+                              {currentValidation.quality.face_height}px
+                              {currentValidation.quality.landmarks_detected
+                                ? ` · ${currentValidation.quality.dense_landmark_count} landmarks`
+                                : ""}
+                              {currentValidation.quality.pose
+                                ? ` · yaw ${Math.round(currentValidation.quality.pose.yaw)}°`
+                                : ""}
+                            </small>
+                          )}
+                          {(currentValidation.issues || []).map((iss, idx) => (
+                            <small key={idx} className="val-issue">
+                              {iss.message}
+                            </small>
+                          ))}
+                        </div>
+                      ) : (
+                        p.consent && (
+                          <button
+                            className="sample"
+                            onClick={() =>
+                              runReferenceValidation(
+                                currentRefFile,
+                                activeTrackId || "slot-" + p.active,
+                                true,
+                              )
+                            }
+                          >
+                            Validate reference portrait
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
             </>
           )}
-          <p>
-            Save draft uses this browser. Analysis sends authorized media to the
-            local API. <a href="#responsible">Responsible use</a>
+          <p className="privacy-note">
+            Drafts save edits. Reselect unuploaded files after refresh. Analysis
+            sends authorized media to the local API.{" "}
+            <a href="#responsible">Responsible use</a>
           </p>
         </aside>
         <div className="center">
-          <Player {...{ p, update, tab, tell }} />
+          <Player {...{ p, update, empty, tell, locked,playhead }} />
         </div>
-        <aside className={tab === "Settings" ? "shown" : ""}>
+        <aside inert={locked} className={tab === "Settings" ? "shown" : ""}>
           <h3>
             <SlidersHorizontal />
             Transformation
           </h3>
+          <button
+            onClick={() =>
+              update({ settings: { "Quality preset": "balanced" } })
+            }
+          >
+            Reset to recommended defaults
+          </button>
           <p className="engine-status">
             {caps?.replacement_available
-              ? "GHOST 1.0 · 256 px · Noncommercial research only"
-              : caps===undefined?"Checking replacement engine…":"Replacement engine offline"}
+              ? native512 && !has512
+                ? "SimSwap files unavailable. Select GHOST or verify both local models."
+                : "Local noncommercial research only"
+              : caps === undefined
+                ? "Checking replacement engine…"
+                : "Replacement engine offline"}
           </p>
+          <label className="spread">
+            Face model
+            <select
+              aria-label="Face model"
+              value={model}
+              disabled={locked}
+              onChange={(e) => setting("Face model", e.target.value)}
+            >
+              <option value="ghost_1_256">GHOST 1.0 · 256 px</option>
+              <option disabled={!has512} value="simswap_unofficial_512">
+                SimSwap · 512 px (unofficial)
+              </option>
+            </select>
+          </label>
+          {native512 && <small>Native 512 px generation. Check likeness and motion in the preview. Timing is shown during processing.</small>}
           <label className="spread">
             Render device
             <select
               disabled={genState.busy}
-              value={renderDevice}
-              onChange={(e) => setRenderDevice(e.target.value)}
+              value={renderDevice === "auto" ? "" : renderDevice}
+              onChange={(e) => update({ device: e.target.value || "auto" })}
             >
               <option value="">Server default</option>
               <option value="cpu">CPU</option>
@@ -1379,54 +2124,108 @@ export default function Studio({ p, update, modal, store, tell }) {
           )}
           <label className="spread">
             Quality preset
-            <select disabled={genState.busy || !isFieldSupported("Quality preset")} value={preset} onChange={e=>setting("Quality preset",e.target.value)}>
-              <option value="fast">Fast</option><option value="balanced">Balanced</option><option value="high">High Quality</option>
+            <select
+              disabled={genState.busy || !isFieldSupported("Quality preset")}
+              value={preset}
+              onChange={(e) => setting("Quality preset", e.target.value)}
+            >
+              <option value="fast">Fast</option>
+              <option value="balanced">Balanced</option>
+              <option value="high">High Quality</option>
             </select>
           </label>
-          <label className="spread">
-            Occlusion protection
-            <select disabled={genState.busy || !isFieldSupported("Occlusion protection")} value={p.settings["Occlusion protection"] ?? "enhanced"} onChange={e=>setting("Occlusion protection",e.target.value)}>
-              <option value="standard">Contrast</option><option value="enhanced">Contrast + motion</option>
-            </select>
-          </label>
-          <small>Check hands and glasses in preview. Similar skin tones can hide an obstruction.</small>
-          {preset==="high" && <small>Optional detail recovery checks identity on every enhanced face and takes longer.</small>}
-          {Object.entries(sliders).map(([key, [def, tip]]) => {
-            const supported = isFieldSupported(key);
-            const backendKey = SETTING_FIELDS[key]?.[0];
-            const reason = unsupportedMap[backendKey] || "";
-            return (
+          <small>
+            {preset === "fast"
+              ? "Fast uses lighter lighting and temporal processing."
+              : preset === "balanced"
+                ? "Balanced is recommended for motion stability and detail."
+                : "High Quality adds optional bounded detail recovery."}
+          </small>
+          <details className="fine-tune">
+            <summary>Fine adjustments</summary>
+            <label
+              className="spread"
+              title="Heuristic contrast and optional motion checks keep suspected foreground objects visible."
+            >
+              Occlusion protection
+              <select
+                disabled={
+                  genState.busy || !isFieldSupported("Occlusion protection")
+                }
+                value={p.settings["Occlusion protection"] ?? "enhanced"}
+                onChange={(e) =>
+                  setting("Occlusion protection", e.target.value)
+                }
+              >
+                <option value="standard">Contrast</option>
+                <option value="enhanced">Contrast + motion</option>
+              </select>
+            </label>
+            <small>
+              Check hands and glasses in preview. Similar skin tones can hide an
+              obstruction.
+            </small>
+            {preset === "high" && (
+              <small>
+                Optional detail recovery checks identity on every enhanced face
+                and takes longer. Bounded recovery can increase temporal
+                variation.
+              </small>
+            )}
+            {Object.entries(sliders).map(([key, [def, tip]]) => {
+              const supported = isFieldSupported(key);
+              const backendKey = SETTING_FIELDS[key]?.[0];
+              const reason = unsupportedMap[backendKey] || "";
+              return (
+                <label
+                  key={key}
+                  className={"slider" + (supported ? "" : " unsupported-ctrl")}
+                  title={
+                    supported ? tip : reason || "Unavailable with this engine"
+                  }
+                >
+                  <span className="spread">
+                    <span>
+                      {key}
+                      {!supported && (
+                        <small className="tag-unavail">Unavailable</small>
+                      )}
+                    </span>
+                    <b>{supported ? (p.settings[key] ?? def) + "%" : "—"}</b>
+                  </span>
+                  <input
+                    type="range"
+                    disabled={!supported}
+                    value={p.settings[key] ?? def}
+                    onChange={(e) => setting(key, +e.target.value)}
+                  />
+                </label>
+              );
+            })}
+            {preset === "high" && (p.settings["Face restoration"] ?? true) && (
               <label
-                key={key}
-                className={"slider" + (supported ? "" : " unsupported-ctrl")}
-                title={supported ? tip : reason || "Unavailable with this engine"}
+                className="slider"
+                title="Scales a bounded luminance correction of up to four levels per channel."
               >
                 <span className="spread">
-                  <span>
-                    {key}
-                    {!supported && (
-                      <small className="tag-unavail">Unavailable</small>
-                    )}
-                  </span>
-                  <b>{supported ? (p.settings[key] ?? def) + "%" : "—"}</b>
+                  Restoration strength{" "}
+                  <b>{p.settings["Restoration strength"] ?? 45}%</b>
                 </span>
                 <input
                   type="range"
-                  disabled={!supported}
-                  value={p.settings[key] ?? def}
-                  onChange={(e) => setting(key, +e.target.value)}
+                  disabled={!isFieldSupported("Restoration strength")}
+                  value={p.settings["Restoration strength"] ?? 45}
+                  onChange={(e) =>
+                    setting("Restoration strength", +e.target.value)
+                  }
                 />
               </label>
-            );
-          })}
-          {preset==="high" && (p.settings["Face restoration"] ?? true) && (
-            <label className="slider">
-              <span className="spread">Restoration strength <b>{p.settings["Restoration strength"] ?? 45}%</b></span>
-              <input type="range" disabled={!isFieldSupported("Restoration strength")} value={p.settings["Restoration strength"] ?? 45} onChange={e=>setting("Restoration strength",+e.target.value)} />
-            </label>
-          )}
-          {["Lighting correction", ...(preset==="high"?["Face restoration"]:[]), "Flicker reduction"].map(
-            (k) => {
+            )}
+            {[
+              "Lighting correction",
+              ...(preset === "high" ? ["Face restoration"] : []),
+              "Flicker reduction",
+            ].map((k) => {
               const supported = isFieldSupported(k);
               const backendKey = SETTING_FIELDS[k]?.[0];
               return (
@@ -1434,123 +2233,196 @@ export default function Studio({ p, update, modal, store, tell }) {
                   key={k}
                   label={k}
                   disabled={!supported}
-                  note={unsupportedMap[backendKey] || ""}
+                  note={
+                    unsupportedMap[backendKey] ||
+                    {
+                      "Lighting correction":
+                        "Match brightness to the source face.",
+                      "Face restoration":
+                        "Recover bounded luminance detail only when identity checks pass.",
+                      "Flicker reduction":
+                        "Smooth contours and color across reliable frames.",
+                    }[k]
+                  }
                   value={p.settings[k] ?? true}
                   set={(v) => setting(k, v)}
                 />
               );
-            },
+            })}
+          </details>{" "}
+          {estimateSummary && (
+            <div className="gen-panel estimate-card" aria-live="polite">
+              <h4>Processing estimate</h4>
+              <small className="detect-meta">
+                <b>
+                  {estimateSummary.detectionDone
+                    ? `Preview generation ~${estimateSummary.genWithQueueSec} s`
+                    : `Preview pipeline ~${estimateSummary.previewTotalSec} s`}
+                </b>
+                {estimateSummary.uncertaintyShort
+                  ? ` (${estimateSummary.uncertaintyShort})`
+                  : ""}
+                {" · "}
+                {estimateSummary.queueShort}
+              </small>
+              <small className="detect-meta">
+                {!estimateSummary.detectionDone &&
+                  `Detect ~${estimateSummary.detSec} s · `}
+                Generate ~{estimateSummary.genSec} s
+                {estimateSummary.totalFrames
+                  ? ` · ${estimateSummary.totalFrames} frames`
+                  : ""}
+                {estimateSummary.estFps
+                  ? ` @ ~${estimateSummary.estFps} frames/s`
+                  : ""}
+                {estimateSummary.devName ? ` · ${estimateSummary.devName}` : ""}
+                {estimateSummary.warmupShort
+                  ? ` · ${estimateSummary.warmupShort}`
+                  : ""}
+              </small>
+              <small>
+                {estimateSummary.queueAssumption} Export encoding runs separately only when requested.
+              </small>
+              {estimateSummary.uncertaintyNote && (
+                <small>{estimateSummary.uncertaintyNote}</small>
+              )}
+            </div>
           )}
-
-          {genState.state === "cancelled" && (
-            <small role="status">Generation cancelled</small>
-          )}
-          {(genState.busy ||
-            genState.error ||
-            genState.state === "completed") && (
+          {p.generatedVideo && p.generatedJob && (
             <div className="gen-panel">
-              <h4>Generation status</h4>
-              {genState.busy && (
-                <>
-                  <small role="status">{genState.message}</small>
-                  <progress value={genState.progress} max={1} />
-                  <small className="detect-meta">
-                    {genState.framesTotal
-                      ? `${genState.framesDone}/${genState.framesTotal} frames`
-                      : "Initializing…"}
-                    {genState.fps ? ` · ${genState.fps} fps` : ""}
-                    {genState.eta != null ? ` · ~${genState.eta}s left` : ""}
-                  </small>
-                  <small className="detect-meta">
-                    {genState.provider
-                      ? deviceLabel(genState.device, genState.provider)
-                      : "Waiting for model initialization"}
-                  </small>
-                  <button
-                    className="cancel-btn"
-                    disabled={
-                      !genState.jobId || genState.state === "validating_output"
-                    }
-                    onClick={stopGeneration}
-                  >
-                    Cancel generation
-                  </button>
-                </>
-              )}
-              {genState.error && (
-                <>
-                  <p role="alert">{genState.error}</p>
-                  <button
-                    className="sample"
-                    disabled={!canGenerate}
-                    onClick={generateVideo}
-                  >
-                    Retry generation
-                  </button>
-                </>
-              )}
-              {!genState.busy &&
-                genState.state === "completed" &&
-                p.generatedJob && (
-                  <div className="val-card val-ok">
-                    <div className="val-head">
-                      <CheckCircle2 />
-                      <span>Preview generated</span>
-                    </div>
-                    {!!p.generatedJob.benchmark?.restoration_rejected && <small>Restoration withheld on {p.generatedJob.benchmark.restoration_rejected} face crops after quality checks.</small>}
-                    {!!p.generatedJob.skipped_frames && <small>Review skipped frames. Original footage remains visible.</small>}
-                    <small>
-                      {p.generatedJob.replaced_frames}/
-                      {p.generatedJob.frames_done} frames replaced
-                      {p.generatedJob.skipped_frames
-                        ? ` · ${p.generatedJob.skipped_frames} skipped`
-                        : ""}
-                    </small>
-                    <small>
-                      {deviceLabel(
-                        p.generatedJob.active_device,
-                        p.generatedJob.execution_provider,
-                      )}
-                      {p.generatedJob.fps ? ` · ${p.generatedJob.fps} fps` : ""}
-                      {p.generatedJob.audio_preserved
-                        ? " · Audio preserved"
-                        : ""}
-                    </small>
+              {!genState.busy && p.generatedJob && (
+                <div className="val-card val-ok">
+                  <div className="val-head">
+                    <CheckCircle2 />
+                    <span>Preview generated</span>
                   </div>
-                )}
+                  {!!p.generatedJob.benchmark?.restoration_rejected && (
+                    <small>
+                      Restoration withheld on{" "}
+                      {p.generatedJob.benchmark.restoration_rejected} face crops
+                      after quality checks.
+                    </small>
+                  )}
+                  {!!p.generatedJob.skipped_frames && (
+                    <small>
+                      Review skipped frames. Original footage remains visible.
+                    </small>
+                  )}
+                  <small>
+                    {p.generatedJob.replaced_frames}/
+                    {p.generatedJob.frames_done} frames replaced
+                    {p.generatedJob.skipped_frames
+                      ? ` · ${p.generatedJob.skipped_frames} skipped`
+                      : ""}
+                  </small>
+                  <small>
+                    {deviceLabel(
+                      p.generatedJob.active_device,
+                      p.generatedJob.execution_provider,
+                    )}
+                    {p.generatedJob.fps
+                      ? ` · ${p.generatedJob.fps} frames/s avg`
+                      : ""}
+                    {p.generatedJob.audio_preserved ? " · Audio preserved" : ""}
+                  </small>
+                  <TimingBreakdown job={p.generatedJob} />
+                </div>
+              )}
             </div>
           )}
         </aside>
       </div>
-      <div className="mobiletabs segments">
-        {["Media", "Settings", "Timeline"].map((t) => (
-          <button key={t} aria-pressed={tab === t} onClick={() => choose(t)}>
-            {t}
-          </button>
-        ))}
-      </div>
       <div className="run row">
-        <small role="status">{readinessMessage}</small>
+        <div className={"job-info" + (genState.busy && liveGen.isStale ? " is-stale" : "")}>
+          <span className="sr-only" role="status" aria-live="polite">
+            {stageAnnouncement}
+          </span>
+          <div className="job-primary">
+            <strong id="readiness">
+              {genState.busy
+                ? liveGen.stageHeadline
+                : detState.busy
+                  ? detState.cancelling
+                    ? "Cancellation requested"
+                    : detState.stale
+                      ? "Waiting for updated analysis…"
+                      : detState.message
+                  : refChecking
+                    ? "Validating portrait…"
+                    : genState.error ||
+                      (genState.state === "cancelled"
+                        ? "Generation cancelled"
+                        : readinessMessage)}
+            </strong>
+            {genState.busy && (
+              <small className="job-primary-stats">
+                {[liveGen.frameLabel, liveGen.etaLabel]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            )}
+          </div>
+          {genState.busy && (
+            <>
+              <progress
+                aria-label="Generation progress"
+                value={liveGen.progressValue}
+                max="1"
+              />
+              {(liveGen.rateLabel || liveGen.elapsedLabel || genState.provider) && (
+                <small>
+                  {[
+                    liveGen.rateLabel,
+                    liveGen.elapsedLabel,
+                    native512 && genState.onBattery && "On battery · Plug in for faster rendering",
+                    genState.provider &&
+                      deviceLabel(genState.device, genState.provider),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              )}
+            </>
+          )}
+          {!genState.busy && estimateSummary && (
+            <small>
+              {[
+                estimateSummary.detectionDone
+                  ? `Est. generation ~${estimateSummary.genWithQueueSec} s`
+                  : `Est. preview ~${estimateSummary.previewTotalSec} s`,
+                estimateSummary.uncertaintyShort,
+                estimateSummary.queueShort,
+                preset,
+                estimateSummary.devName,
+                "Export separate",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          )}
+          {!genState.busy && p.generatedJob && (
+            <TimingBreakdown job={p.generatedJob} compact />
+          )}
+          {p.video && !genState.busy && (
+            <small>
+              {activeTrack?.label}{" "}
+              {activeTrack &&
+                (currentValidation?.valid
+                  ? "· Portrait validated"
+                  : "· Portrait required")}
+            </small>
+          )}
+        </div>
         {p.generatedVideo && (
-          <button
-            onClick={() =>
-              triggerDownload(
-                p.generatedVideo,
-                `${(p.name || "morphix").replace(/[^a-zA-Z0-9_-]+/g, "-")}-ai-preview.mp4`,
-              )
-            }
-          >
-            <Download />
-            Download preview
-          </button>
+          <PreviewDownload p={p} update={update} onError={tell} />
         )}
         <button
-          disabled={!readyForReview || genState.busy}
+          hidden={!p.video}
+          disabled={!readyForReview || locked}
           onClick={() =>
             modal(
               <CopyAction
                 p={p}
-                stages={stages}
                 modal={modal}
                 done={() => (location.hash = "export")}
               />,
@@ -1560,31 +2432,67 @@ export default function Studio({ p, update, modal, store, tell }) {
           Save server copy
         </button>
         {genState.busy ? (
-          <button className="cancel-btn" onClick={stopGeneration}>
+          <button
+            className="cancel-btn"
+            disabled={
+              genState.cancelling ||
+              !genState.jobId ||
+              genState.state === "validating_output"
+            }
+            onClick={stopGeneration}
+          >
             Cancel generation
           </button>
-        ) : (
-          <button
-            className="primary"
-            disabled={!canGenerate}
-            onClick={generateVideo}
-          >
-            <Sparkles />
-            Generate Video
+        ) : p.generatedVideo ? (
+          <a className="btn primary" href="#export">
+            Export MP4 <ArrowRight />
+          </a>
+        ) : p.submittingProject ? (
+          <button onClick={recoverSubmission}>Find submitted job</button>
+        ) : p.pendingGeneration ? (
+          <button onClick={() => generateVideo(p.pendingGeneration)}>
+            Reconnect generation
           </button>
+        ) : p.generatedJob ? (
+          <button onClick={() => generateVideo(p.generatedJob.id)}>
+            Reload completed preview
+          </button>
+        ) : !canGenerate &&
+          p.video &&
+          !locked &&
+          !refChecking &&
+          caps?.replacement_available ? (
+          <button className="primary" onClick={() => visit(nextStep)}>
+            {
+              [
+                "Add video",
+                "Review analysis",
+                "Choose face",
+                "Add portrait",
+                "Review validation",
+                "Adjust settings",
+                "Review permission",
+              ][nextStep]
+            }{" "}
+            <ArrowRight />
+          </button>
+        ) : (
+          p.video && (
+            <button
+              className="primary"
+              aria-describedby="readiness"
+              disabled={!canGenerate}
+              onClick={() => generateVideo()}
+            >
+              <Sparkles />
+              {genState.error ? "Retry generation" : "Generate Video"}
+            </button>
+          )
         )}
       </div>
     </main>
   );
 }
-
-const choices = {
-  Resolution: ["Original", "720p", "1080p", "4K"],
-  "Frame rate": ["Original", "24 fps", "25 fps", "30 fps", "60 fps"],
-  Format: ["MP4", "WebM", "MOV"],
-  Quality: ["High", "Standard", "Maximum"],
-  "Aspect ratio": ["Original", "16:9", "9:16", "1:1"],
-};
 
 function PortraitChoice({ file, analysis, choose, disabled }) {
   const src = useURL(file);
@@ -1629,26 +2537,193 @@ function PortraitChoice({ file, analysis, choose, disabled }) {
     </div>
   );
 }
-export function Export({ p, update, store }) {
-  const change = (key, v) => update({ output: { ...p.output, [key]: v } });
-  const hasPreview = Boolean(p.generatedVideo);
-  const sizeText = hasPreview
-    ? `${(p.generatedVideo.size / 1048576).toFixed(2)} MB (MP4 · H.264${p.generatedJob?.audio_preserved ? " + AAC audio" : ""})`
-    : "Unavailable until Generate Video completes";
+const presetName = { fast: "Fast", balanced: "Balanced", high: "High Quality" };
+const ended = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "expired",
+  "missing",
+  "corrupt","unavailable",
+]);
+const sizes = ["Original", "480p", "720p", "1080p"];
+const compression = ["Standard", "High", "Maximum"];
+const fileSize = (n) => (n / 1048576).toFixed(2) + " MiB";
 
+export function Export({ p, update, store }) {
+  const [page, setPage] = useState(0),
+    [results, setResults] = useState({ items: [] }),
+    [revision, reload] = useState(0);
+  const [permission, confirmPermission] = useState(false),
+    [offline, warn] = useState(""),
+    [error, fail] = useState(""),
+    [busy, start] = useState(false),
+    [status, tell] = useState("");
+  const [preview, play] = useState(null);
+  const url = useURL(preview?.blob);
+  const job = p.generatedVideo ? p.generatedJob : null;
+  const filename = p.filename ?? p.name;
+  const safeName =
+    filename
+      .trim()
+      .replace(/[^a-zA-Z0-9 _-]/g, "-")
+      .slice(0, 70) || "morphix";
+  const options = {
+    Resolution: sizes.includes(p.output.Resolution)
+      ? p.output.Resolution
+      : "Original",
+    Quality: compression.includes(p.output.Quality) ? p.output.Quality : "High",
+    audio: !!job?.audio_preserved && (p.output.audio ?? true),
+  };
+  const change = (key, value) =>
+    update({ output: { ...options, [key]: value } });
+  const copy =
+    options.Resolution === "Original" &&
+    options.Quality === "High" &&
+    options.audio === !!job?.audio_preserved;
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let timer;
+    async function refresh() {
+      let delay = 3000;
+      try {
+        const { data } = await delivery.listExports(page * 10, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        if (!data.items.length && page) {
+          setPage(page - 1);
+          return;
+        }
+        play((previous) =>
+          data.items.some(
+            (item) => item.id === previous?.id && item.state === "completed",
+          )
+            ? previous
+            : null,
+        );
+        setResults(data);
+        warn("");
+        if (data.items.some((x) => !ended.has(x.state))) delay = 500;
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          play(null);
+          setResults({ items: [] });
+          warn(e.message + " Reconnecting…");
+        }
+      }
+      if (!ctrl.signal.aborted) timer = setTimeout(refresh, delay);
+    }
+    refresh();
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [page, revision]);
+  const working = useRef(false);
+  async function act(fn) {
+    if (working.current) return;
+    working.current = true;
+    start(true);
+    fail("");
+    tell("");
+    try {
+      await fn();
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      working.current = false;
+      start(false);
+      reload((x) => x + 1);
+    }
+  }
+  function submit(job_id, output) {
+    if (
+      !permission ||
+      results.items.some((x) => x.job_id === job_id && !ended.has(x.state))
+    )
+      return;
+    if (
+      job_id !== job?.id &&
+      !window.confirm(
+        "I have permission to export the earlier generation in this history entry.",
+      )
+    )
+      return;
+    act(async () => {
+      const { data } = await delivery.submitExport({
+        job_id,
+        consent: permission,
+        output,
+      });
+      setPage(0);
+      tell(
+        data.reused
+          ? "Verified export reused · " + data.name
+          : "Export requested · " + data.name,
+      );
+    });
+  }
+  function fetchVideo(item, inline) {
+    act(async () => {
+      const filename = safeName + "-" + item.id.slice(0, 8) + ".mp4";
+      if (
+        !inline &&
+        item.size_bytes > 32 * 1048576 &&
+        window.showSaveFilePicker
+      ) {
+        try {
+          await delivery.saveExport(item, filename);
+          tell("Export saved.");
+        } catch (e) {
+          if (e.name !== "AbortError")
+            throw Error(
+              "Could not save the complete MP4. Check storage and retry.",
+            );
+        }
+        return;
+      }
+      const { data } = await delivery.downloadExport(item.id, inline);
+      if (data.size !== item.size_bytes)
+        throw Error("Incomplete file. Retry the download.");
+      if (inline) play({ id: item.id, blob: data });
+      else triggerDownload(data, filename);
+    });
+  }
   return (
-    <main className="page narrow">
+    <main className="page narrow delivery">
       <div className="eyebrow">Output settings</div>
       <h2>Export Studio</h2>
+      <label className="spread">
+        Download filename prefix
+        <input
+          maxLength={70}
+          value={filename}
+          onChange={(e) => update({ filename: e.target.value })}
+        />
+      </label>
       <p>
-        {p.name} · {p.dimensions || "No video loaded"}
+        {job
+          ? p.name +
+            " · " +
+            presetName[job.settings?.quality_preset || "balanced"] +
+            " processing · " +
+            job.frames_done +
+            " frames"
+          : "Generate a preview in Studio to create an export."}
       </p>
-      {Object.entries(choices).map(([key, values]) => (
-        <label className="spread" key={key}>
-          {key}
+      <small>
+        Exports use the last completed generation. Change the processing preset
+        in Studio and regenerate to apply AI edits.
+      </small>
+      {[
+        ["Resolution", "Resolution", sizes],
+        ["Quality", "Compression quality", compression],
+      ].map(([k, label, values]) => (
+        <label key={k} className="spread">
+          {label}
           <select
-            value={p.output[key] || values[0]}
-            onChange={(e) => change(key, e.target.value)}
+            aria-label={label}
+            value={options[k]}
+            onChange={(e) => change(k, e.target.value)}
           >
             {values.map((v) => (
               <option key={v}>{v}</option>
@@ -1656,41 +2731,205 @@ export function Export({ p, update, store }) {
           </select>
         </label>
       ))}
-      <Toggle
-        label="Preserve original audio"
-        value={p.output.audio ?? true}
-        set={(v) => change("audio", v)}
-      />
-      <label className="spread">
-        AI-generated content label (mandatory)
-        <input type="checkbox" checked disabled />
-      </label>
-      <p>
-        Preview file size — {sizeText}
-        <br />
-        {hasPreview
-          ? "Preview MP4 includes visible AI-generated content disclosure and container metadata."
-          : "Run Generate Video in AI Studio to render a downloadable MP4 preview."}
+      <p className="spread">
+        <span>MP4 · H.264{options.audio ? " + AAC" : ""}</span>
+        <span>Original timing & aspect ratio</span>
       </p>
+      <small>
+        Resolution sets the shorter side. Upscaling cannot recover missing
+        detail. Maximum uses slower compression.
+      </small>
+      {job?.audio_preserved ? (
+        <Toggle
+          label="Preserve original audio"
+          value={options.audio}
+          set={(v) => change("audio", v)}
+        />
+      ) : (
+        <p>Preview audio unavailable</p>
+      )}
+      <p>
+        AI disclosure always included
+        {copy && p.generatedVideo
+          ? " · " + fileSize(p.generatedVideo.size)
+          : ""}
+      </p>
+      <label className="consent">
+        <input
+          type="checkbox"
+          checked={permission}
+          onChange={(e) => confirmPermission(e.target.checked)}
+        />
+        I have permission from everyone depicted to export this AI-generated
+        video.
+      </label>
       <div className="row">
         <a href="#studio">Back to studio</a>
         <button onClick={() => store(p)}>
           <Save />
           Save draft
         </button>
+        {p.generatedVideo && (
+          <PreviewDownload p={p} update={update} onError={fail} />
+        )}
         <button
           className="primary"
-          disabled={!hasPreview}
-          onClick={() =>
-            triggerDownload(
-              p.generatedVideo,
-              `${(p.name || "morphix").replace(/[^a-zA-Z0-9_-]+/g, "-")}-ai-preview.mp4`,
+          disabled={
+            !permission ||
+            busy ||
+            !job?.id ||
+            results.items.some(
+              (x) => x.job_id === job.id && !ended.has(x.state),
             )
           }
+          onClick={() => submit(job.id, mapOutputToBackend(options))}
         >
-          <Download />
-          Download preview
+          Export MP4
         </button>
+      </div>
+
+      <p role="status">{busy ? "Checking local files…" : status}</p>
+      {(offline || error) && <p role="alert">{offline || error}</p>}
+      <h3>Export history</h3>
+      {!results.items.length && !offline && (
+        <p>No exports in this workspace yet.</p>
+      )}
+      {results.items.map((item) => {
+        const active = !ended.has(item.state);
+        return (
+          <article className="export-entry" key={item.id}>
+            <div className="spread">
+              <strong>{item.name}</strong>
+              <span role="status">
+                {item.cancel_requested && active
+                  ? "Cancelling"
+                  : item.state.replaceAll("_", " ")}
+              </span>
+            </div>
+            <small>
+              {new Date(item.created_at).toLocaleString()} · {item.width} ×{" "}
+              {item.height} · {item.duration.toFixed(2)} s ·{" "}
+              {item.output.quality} · {presetName[item.preset]} ·{" "}
+              {item.audio ? "AAC" : "Silent"}
+            </small>
+            <small>
+              {item.device} · {(item.elapsed_ms / 1000).toFixed(1)} s export
+              {item.size_bytes ? " · " + fileSize(item.size_bytes) : ""}
+              {item.fps && !item.passthrough ? " · " + item.fps + " frames/s encode" : ""}
+            </small>
+            <small>
+              {item.replaced_frames} replaced · {item.skipped_frames} skipped
+              {item.restoration_rejected
+                ? " · " + item.restoration_rejected + " restorations withheld"
+                : ""}
+            </small>
+            {item.skipped_frames > 0 && (
+              <small>
+                Review skipped frames where the original face remains visible.
+              </small>
+            )}
+            {active && (
+              <>
+                <progress
+                  aria-label="Frames processed"
+                  value={item.frames_done}
+                  max={item.frames}
+                />
+                <small>
+                  {item.frames_done}/{item.frames} frames ·{" "}
+                  {Math.floor(item.progress * 100)}% of frames
+                  {item.eta_seconds > 0
+                    ? " · ~" + item.eta_seconds + " s left (MP4 encoding)"
+                    : ""}
+                </small>
+              </>
+            )}
+            {item.error && <p>{item.error}</p>}
+            {item.state==="unavailable" && <small>Output access withdrawn or source unavailable.</small>}
+            {item.state === "expired" && (
+              <small>
+                Retention expired. Generate a new preview to export again.
+              </small>
+            )}
+            {preview?.id === item.id && url && (
+              <video
+                controls
+                playsInline
+                src={url}
+                aria-label="Export preview"
+              />
+            )}
+            <div className="row">
+              {active ? (
+                <button
+                  disabled={busy || item.cancel_requested}
+                  onClick={() => act(() => delivery.cancelExport(item.id))}
+                >
+                  Cancel export
+                </button>
+              ) : (
+                <>
+                  {item.state === "completed" ? (
+                    <>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          preview?.id === item.id
+                            ? play(null)
+                            : fetchVideo(item, true)
+                        }
+                      >
+                        {preview?.id === item.id
+                          ? "Close preview"
+                          : "Preview export"}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => fetchVideo(item, false)}
+                      >
+                        <Download />
+                        Download MP4
+                      </button>
+                    </>
+                  ) : (
+                    !["expired","unavailable"].includes(item.state) && (
+                      <button
+                        disabled={busy || !permission}
+                        onClick={() => submit(item.job_id, item.output)}
+                      >
+                        Retry export
+                      </button>
+                    )
+                  )}
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Delete this private export and its history entry?",
+                        )
+                      )
+                        act(async () => {
+                          await delivery.deleteExport(item.id);
+                          if (preview?.id === item.id) play(null);
+                        });
+                    }}
+                  >
+                    Delete output
+                  </button>
+                </>
+              )}
+            </div>
+          </article>
+        );
+      })}
+      <div className="row">
+        {page > 0 && (
+          <button onClick={() => setPage(page - 1)}>Newer exports</button>
+        )}
+        {results.more && (
+          <button onClick={() => setPage(page + 1)}>Older exports</button>
+        )}
       </div>
     </main>
   );

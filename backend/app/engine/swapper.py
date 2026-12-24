@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -17,10 +18,11 @@ from .detector import (
     DetectedFace,
     MediaPipeLandmarker,
     YuNetDetector,
-    validate_reference_portrait,
+    validate_portrait_faces,
 )
 from .device import resolve_execution_device
 from .models import DEFAULT_MODELS_DIR, verify_model
+from .simswap_dml import verified_cache
 
 # Standard ArcFace 112x112 5-point alignment template (viewer left-to-right eye/mouth order)
 ARCFACE_112_V2 = np.array(
@@ -49,6 +51,11 @@ GHOST_256_TEMPLATE = (
     * 256.0
 )
 
+# Precomputed affine transform from GHOST 256x256 canonical frame to ArcFace 112x112
+_GHOST_TO_ARCFACE_M = cv2.estimateAffinePartial2D(
+    GHOST_256_TEMPLATE, ARCFACE_112_V2, method=cv2.LMEDS
+)[0].astype(np.float32)
+
 
 class SwapperError(RuntimeError):
     def __init__(self, code: str, message: str):
@@ -76,6 +83,7 @@ class AlignedFace:
     affine_matrix: np.ndarray  # (2, 3) float32 src -> 256x256
     inv_matrix: np.ndarray  # (2, 3) float32 256x256 -> src
     kps5: np.ndarray  # (5, 2) float32
+    native_crop: np.ndarray | None = None
 
 
 def keypoints_from_face(face: DetectedFace) -> np.ndarray:
@@ -164,8 +172,13 @@ def align_face_to_template(
 class GhostFaceSwapper:
     """Modular GHOST 1.0 (256x256) ONNX face replacement engine with automatic CPU fallback."""
 
+    generator_key = "ghost_1_256"
+    converter_key = "arcface_converter_ghost"
+    size = 256
+
     def __init__(self, models_dir: Path = DEFAULT_MODELS_DIR):
         self.models_dir = models_dir
+        self._input = None
         self._arcface: ort.InferenceSession | None = None
         self._converter: ort.InferenceSession | None = None
         self._generator: ort.InferenceSession | None = None
@@ -173,6 +186,7 @@ class GhostFaceSwapper:
         self.active_provider: str = "CPUExecutionProvider"
         self.load_ms: float = 0.0
         self.fallback_reason: str | None = None
+        self.mixed_precision = False
 
     @property
     def is_loaded(self) -> bool:
@@ -192,6 +206,11 @@ class GhostFaceSwapper:
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         if "DmlExecutionProvider" in providers:
             opts.enable_mem_pattern = False
+            if self.size == 512:
+                # Keep the three DirectML sessions from competing with decoding,
+                # landmark extraction and H.264 for laptop CPU time and power.
+                opts.intra_op_num_threads = 1
+                opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         session = ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
         session.disable_fallback()
         if session.get_providers()[0] != providers[0]:
@@ -213,17 +232,26 @@ class GhostFaceSwapper:
         t0 = time.perf_counter()
         try:
             arc_spec = verify_model("arcface_w600k_r50", self.models_dir)
-            conv_spec = verify_model("arcface_converter_ghost", self.models_dir)
-            gen_spec = verify_model("ghost_1_256", self.models_dir)
+            conv_spec = verify_model(self.converter_key, self.models_dir)
+            gen_spec = verify_model(self.generator_key, self.models_dir)
         except Exception as exc:
             raise SwapperError(
                 "model_verification_failed", f"Model integrity check failed: {exc}"
             ) from exc
 
         try:
-            self._arcface = self._create_session(arc_spec.path, providers)
-            self._converter = self._create_session(conv_spec.path, providers)
-            self._generator = self._create_session(gen_spec.path, providers)
+            if self.size == 512 and device == "dml":
+                # Overlap independent session initialization within the same job.
+                # The worker joins before any inference or fallback can start.
+                with ThreadPoolExecutor(max_workers=1) as loader:
+                    generator = loader.submit(self._load_dml_generator, gen_spec, providers)
+                    self._arcface = self._create_session(arc_spec.path, providers)
+                    self._converter = self._create_session(conv_spec.path, providers)
+                    self._generator, self.mixed_precision = generator.result()
+            else:
+                self._arcface = self._create_session(arc_spec.path, providers)
+                self._converter = self._create_session(conv_spec.path, providers)
+                self._generator = self._create_session(gen_spec.path, providers)
             active_eps = self._generator.get_providers()
             self.active_provider = active_eps[0] if active_eps else "CPUExecutionProvider"
             if self.active_provider == "CUDAExecutionProvider":
@@ -241,15 +269,20 @@ class GhostFaceSwapper:
                     f"{providers[0]} init failed ({type(exc).__name__}); fell back to CPU"
                 )
                 cpu_providers = ["CPUExecutionProvider"]
-                self._arcface = self._create_session(arc_spec.path, cpu_providers)
-                self._converter = self._create_session(conv_spec.path, cpu_providers)
-                self._generator = self._create_session(gen_spec.path, cpu_providers)
+                try:
+                    self._arcface = self._create_session(arc_spec.path, cpu_providers)
+                    self._converter = self._create_session(conv_spec.path, cpu_providers)
+                    self._generator = self._create_session(gen_spec.path, cpu_providers)
+                except Exception as fallback:
+                    self.unload()
+                    raise SwapperError(
+                        "model_load_failed", "CPU fallback initialization failed."
+                    ) from fallback
                 self.active_device = "cpu"
                 self.active_provider = "CPUExecutionProvider"
             else:
-                raise SwapperError(
-                    "model_load_failed", f"Failed to load models: {exc}"
-                ) from exc
+                self.unload()
+                raise SwapperError("model_load_failed", "CPU initialization failed.") from exc
 
         self.load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
@@ -259,7 +292,14 @@ class GhostFaceSwapper:
             "fallback_reason": self.fallback_reason,
         }
 
+    def release_input(self):
+        if self._input is not None:
+            self._input.fill(0)
+            self._input = None
+
     def unload(self) -> None:
+        self.release_input()
+        self.mixed_precision = False
         self._arcface = None
         self._converter = None
         self._generator = None
@@ -284,7 +324,8 @@ class GhostFaceSwapper:
         if not self.is_loaded:
             self.load()
         t0 = time.perf_counter()
-        validation = validate_reference_portrait(image_bgr, detector, landmarker, face_index)
+        faces = detector.detect(image_bgr)
+        validation = validate_portrait_faces(image_bgr, faces, landmarker, face_index)
         if validation.get("selection_required"):
             raise SwapperError(
                 "multiple_reference_faces"
@@ -300,8 +341,7 @@ class GhostFaceSwapper:
             )
             raise SwapperError("invalid_reference_portrait", msg)
 
-        faces = detector.detect(image_bgr)
-        faces.sort(key=lambda f: (f.bbox[2] * f.bbox[3]) * f.confidence, reverse=True)
+        # Use the exact full-precision points from the validated detection.
         if len(faces) > 1 and require_explicit_selection and face_index is None:
             raise SwapperError(
                 "multiple_reference_faces",
@@ -344,6 +384,11 @@ class GhostFaceSwapper:
                 "invalid_identity_embedding", "Identity embedding contains NaN/Inf."
             )
 
+        if self.size == 512:
+            norm = np.linalg.norm(ghost_emb)
+            if not np.isfinite(norm) or norm < 1e-8:
+                raise SwapperError("invalid_identity_embedding", "Invalid SimSwap identity")
+            ghost_emb = ghost_emb / norm
         return ReferenceIdentity(
             embedding=ghost_emb.astype(np.float32),
             arcface_embedding=arc_emb.astype(np.float32),
@@ -354,12 +399,22 @@ class GhostFaceSwapper:
 
     def reference_similarity(self, patch, identity):
         """Score a GHOST-aligned crop using the session already loaded for this job."""
-        aligned = align_face_to_template(patch, GHOST_256_TEMPLATE, ARCFACE_112_V2, 112)
-        if aligned is None:
-            raise ValueError("Unusable restoration alignment")
-        data = ((aligned[0][:, :, ::-1].astype(np.float32) - 127.5) / 127.5).transpose(
-            2, 0, 1
-        )[None]
+        if patch is None or patch.shape[:2] != (256, 256):
+            aligned = align_face_to_template(patch, GHOST_256_TEMPLATE, ARCFACE_112_V2, 112)
+            if aligned is None:
+                raise ValueError("Unusable restoration alignment")
+            crop_112 = aligned[0]
+        else:
+            crop_112 = cv2.warpAffine(
+                patch,
+                _GHOST_TO_ARCFACE_M,
+                (112, 112),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+        data = cv2.dnn.blobFromImage(
+            crop_112, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True, crop=False
+        )
         v = self._arcface.run(["output"], {"input": data})[0].ravel()
         ref = identity.arcface_embedding.ravel()
         denom = float(np.linalg.norm(v) * np.linalg.norm(ref))
@@ -367,12 +422,16 @@ class GhostFaceSwapper:
             raise ValueError("Invalid identity vector")
         return float(v @ ref / denom)
 
-    def align_target(self, frame_bgr: np.ndarray, kps5: np.ndarray) -> AlignedFace | None:
+    @staticmethod
+    def align_proxy(frame_bgr: np.ndarray, kps5: np.ndarray) -> AlignedFace | None:
         aligned = align_face_to_template(frame_bgr, kps5, GHOST_256_TEMPLATE, 256)
         if aligned is None:
             return None
         crop, m, inv_m = aligned
-        return AlignedFace(crop_bgr=crop, affine_matrix=m, inv_matrix=inv_m, kps5=kps5.copy())
+        return AlignedFace(crop, m, inv_m, kps5.copy())
+
+    def align_target(self, frame_bgr: np.ndarray, kps5: np.ndarray) -> AlignedFace | None:
+        return self.align_proxy(frame_bgr, kps5)
 
     def swap_aligned(
         self,
@@ -381,35 +440,89 @@ class GhostFaceSwapper:
         *,
         identity_strength: float = 0.85,
     ) -> np.ndarray:
-        """Run genuine GHOST 1.0 ONNX inference on an aligned 256x256 target face."""
+        """Run the verified generator at its native input resolution."""
         if not self.is_loaded:
             self.load()
         strength = max(0.0, min(1.0, float(identity_strength)))
+        sim = self.size == 512
+        target = aligned.native_crop if sim else aligned.crop_bgr
+        if target is None or target.shape != (self.size, self.size, 3):
+            raise SwapperError("invalid_target", "Missing native face crop")
         if strength <= 0.0:
-            return aligned.crop_bgr.copy()
+            return target.copy()
 
-        target_tensor = (
-            (aligned.crop_bgr[:, :, ::-1].astype(np.float32) / 127.5) - 1.0
-        ).transpose(2, 0, 1)[None]
+        # SIMD-accelerated planar normalization; keep reference on self._input for zeroing on release
+        target_tensor = cv2.dnn.blobFromImage(
+            target,
+            1.0 / (255 if sim else 127.5),
+            (self.size, self.size),
+            (0, 0, 0) if sim else (127.5, 127.5, 127.5),
+            swapRB=True,
+            crop=False,
+        )
+        self._input = target_tensor
         feeds = {"target": target_tensor, "source": identity.embedding}
 
         try:
-            raw_out = self._generator.run(["0"], feeds)[0]
+            raw_out = self._generator.run(["output" if sim else "0"], feeds)[0]
         except Exception as exc:
+            self._input = None  # The CPU retry still needs the original feeds.
             self._fallback_to_cpu(f"Generator GPU error ({type(exc).__name__})")
-            raw_out = self._generator.run(["0"], feeds)[0]
+            raw_out = self._generator.run(["output" if sim else "0"], feeds)[0]
 
-        if raw_out.shape != (1, 3, 256, 256) or not bool(np.isfinite(raw_out).all()):
+        if raw_out.shape != (1, 3, self.size, self.size) or not bool(
+            np.isfinite(raw_out).all()
+        ):
             raise SwapperError(
                 "invalid_swap_output", "Model produced non-finite or malformed output."
             )
 
-        swapped_rgb = np.clip(
-            (raw_out[0].transpose(1, 2, 0) + 1.0) * 127.5, 0.0, 255.0
-        ).astype(np.uint8)
-        swapped_bgr = swapped_rgb[:, :, ::-1]
+        # The output belongs to this run. Avoid intermediate float images
+        # and a negative-stride copy on every OpenCV call.
+        if not sim:
+            raw_out += 1.0
+        raw_out *= 255 if sim else 127.5
+        np.clip(raw_out, 0, 255, out=raw_out)
+        swapped_bgr = cv2.merge(raw_out[0].astype(np.uint8)[::-1])
         if strength < 0.999:
-            swapped_bgr = cv2.addWeighted(
-                swapped_bgr, strength, aligned.crop_bgr, 1.0 - strength, 0.0
-            )
+            swapped_bgr = cv2.addWeighted(swapped_bgr, strength, target, 1.0 - strength, 0.0)
         return swapped_bgr
+
+
+class SimSwap512(GhostFaceSwapper):
+    """Local-only native 512px generator with its own normalized identity space."""
+
+    generator_key = "simswap_unofficial_512"
+    converter_key = "arcface_converter_simswap"
+    size = 512
+
+    @staticmethod
+    def with_native_crop(frame_bgr: np.ndarray, proxy: AlignedFace) -> AlignedFace:
+        # Sample the original frame directly at pixel-centred 2:1 coordinates.
+        # The landmark thread may already be reading the unmodified proxy.
+        matrix = proxy.affine_matrix * 2
+        matrix[:, 2] += 0.5
+        native = cv2.warpAffine(
+            frame_bgr,
+            matrix,
+            (512, 512),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        return AlignedFace(
+            proxy.crop_bgr, proxy.affine_matrix, proxy.inv_matrix, proxy.kps5, native
+        )
+
+    def align_target(self, frame_bgr: np.ndarray, kps5: np.ndarray) -> AlignedFace | None:
+        proxy = self.align_proxy(frame_bgr, kps5)
+        return None if proxy is None else self.with_native_crop(frame_bgr, proxy)
+
+    def _load_dml_generator(self, spec, providers):
+        cache = verified_cache(self.models_dir, spec.sha256)
+        if cache is not None:
+            try:
+                return self._create_session(cache, providers), True
+            except Exception:
+                # Unsupported graph or adapter. Retry full precision on the GPU.
+                return self._create_session(spec.path, providers), False
+        return self._create_session(spec.path, providers), False

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from ..database import db
 from ..schemas.contracts import Patch, Project
 from ..services import project_service as service
+from ..services.export_service import authorized
 from ..utils.access import consent, workspace
 
 
@@ -47,11 +48,35 @@ def projects(
 @router.get("/{id}")
 def read(id: UUID, request: Request, owner: str = Depends(workspace)):
     with db(request.app.state.cfg) as c:
-        return service.get(c, owner, str(id))
+        project = service.get(c, owner, str(id))
+        # Only restore a master created with the displayed settings. Job-level
+        # overrides are valid for export, but can differ from the saved project.
+        if project["consent"]:
+            import json
+
+            for row in c.execute(
+                "SELECT id, settings_json FROM generation_jobs WHERE owner=? AND project_id=? AND state='completed' ORDER BY created_at DESC LIMIT 16",
+                (owner, str(id)),
+            ):
+                if json.loads(row["settings_json"]) != project["settings"]:
+                    continue
+                try:
+                    authorized(c, request.app.state.cfg, owner, row["id"])
+                except HTTPException:
+                    continue
+                if request.app.state.generation_runner.output_path(
+                    request.app.state.cfg, row["id"]
+                ).is_file():
+                    project["master_id"] = row["id"]
+                    break
+        return project
 
 
 @router.patch("/{id}")
 def patch(id: UUID, body: Patch, request: Request, owner: str = Depends(workspace)):
+    if body.assignments:
+        with db(request.app.state.cfg) as c:
+            service.get(c, owner, str(id))
     validate_choices(request, owner, body)
     return service.save(request.app.state.cfg, owner, body, str(id))
 
