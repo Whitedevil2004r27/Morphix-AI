@@ -166,6 +166,9 @@ jobs:
       - name: Run control-plane pytest suite
         run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py -q
 
+      - name: Run control-plane services unit tests
+        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane_services_unit.py -q
+
   control-plane-container:
     name: Control-Plane Docker Smoke Test
     runs-on: ubuntu-latest
@@ -270,9 +273,27 @@ jobs:
           echo "CLEANUP_EXIT_CODE=${rc}"
           exit "${rc}"
 
+  control-plane-services:
+    name: Control-Plane PostgreSQL & Valkey Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run multi-instance PostgreSQL 16 (TLS) + Valkey integration suite
+        run: python scripts/run_control_plane_services_test.py --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --session-limit 3
+
   deploy-staging-gate:
     name: Staging Deployment Gate (Manual Approval Required)
-    needs: [frontend, backend-lint-and-policy, control-plane-isolation, control-plane-container]
+    needs: [frontend, backend-lint-and-policy, control-plane-isolation, control-plane-container, control-plane-services]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     environment: staging
