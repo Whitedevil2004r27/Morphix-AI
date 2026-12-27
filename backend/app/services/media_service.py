@@ -6,9 +6,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-import av
 from fastapi import HTTPException
-from PIL import Image
 
 from ..database import db, now, uid
 from ..repositories import MediaRepository
@@ -34,6 +32,8 @@ def path_for(cfg, mid, kind):
 def inspect_file(path, kind, max_duration=7200):
     try:
         if kind == "reference":
+            from PIL import Image
+
             with Image.open(path, formats=["JPEG", "PNG", "WEBP"]) as image:
                 w, h = image.size
                 if w * h > 40000000 or getattr(image, "is_animated", False):
@@ -43,6 +43,8 @@ def inspect_file(path, kind, max_duration=7200):
             with Image.open(path, formats=["JPEG", "PNG", "WEBP"]) as image:
                 image.load()
             return mime, w, h, None, None, False
+        import av
+
         with path.open("rb") as stream:
             head = stream.read(4096)
             stream.seek(0)

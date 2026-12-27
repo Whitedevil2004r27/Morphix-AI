@@ -1,9 +1,13 @@
 """Verification tests for the slim fail-closed control-plane ASGI app."""
 
+import sys
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.control_plane import create_control_plane_app
+
+HEAVY_MODULES = ("numpy", "cv2", "av", "PIL", "mediapipe", "onnxruntime", "torch")
 
 
 def _make_client(tmp_path, *, profile="public"):
@@ -24,6 +28,19 @@ def _make_client(tmp_path, *, profile="public"):
             session_cookie_samesite="strict",
         )
     return TestClient(create_control_plane_app(Settings(**kwargs)))
+
+
+def test_control_plane_has_no_heavy_imports():
+    loaded_before = {m for m in HEAVY_MODULES if m in sys.modules}
+    # Ensure importing interfaces, abuse_service, session_service, and media_service
+    # does not trigger heavy CV/AI/media imports in the slim control plane.
+    import app.control_plane  # noqa: F401
+    import app.engine.interfaces  # noqa: F401
+    import app.services.media_service  # noqa: F401
+    import app.services.session_service  # noqa: F401
+
+    newly_loaded = {m for m in HEAVY_MODULES if m in sys.modules} - loaded_before
+    assert not newly_loaded, f"Heavy modules unexpectedly imported: {sorted(newly_loaded)}"
 
 
 def test_control_plane_health_and_docs_hidden_in_public(tmp_path):
@@ -95,7 +112,45 @@ def test_control_plane_session_lifecycle_and_abuse_report(tmp_path):
         assert client.get("/api/v1/session", headers={"X-Workspace-Key": key}).status_code == 401
 
 
-def test_control_plane_blocks_disallowed_origin_and_xff_spoof(tmp_path):
+def test_control_plane_session_revoke_with_data_deletion(tmp_path):
+    loaded_before = {m for m in HEAVY_MODULES if m in sys.modules}
+    with _make_client(tmp_path, profile="public") as client:
+        created = client.post("/api/v1/session")
+        assert created.status_code == 201
+        data = created.json()
+        key = data["workspace_key"]
+        csrf = data["csrf_token"]
+        headers = {"X-Workspace-Key": key, "X-CSRF-Token": csrf}
+
+        # Missing confirm=DELETE must fail validation (422)
+        bad_del = client.request(
+            "DELETE",
+            "/api/v1/session",
+            headers=headers,
+            json={"delete_data": True},
+        )
+        assert bad_del.status_code == 422
+
+        # Confirmed deletion exercises media_service.sweep() without importing PyAV/Pillow
+        ok_del = client.request(
+            "DELETE",
+            "/api/v1/session",
+            headers=headers,
+            json={"delete_data": True, "confirm": "DELETE"},
+        )
+        assert ok_del.status_code == 200
+        body = ok_del.json()
+        assert body["revoked"] is True
+        assert body["data_deleted"] is True
+
+        # Revoked session cannot be reused
+        assert client.get("/api/v1/session", headers={"X-Workspace-Key": key}).status_code == 401
+
+    newly_loaded = {m for m in HEAVY_MODULES if m in sys.modules} - loaded_before
+    assert not newly_loaded, f"Session deletion imported heavy modules: {sorted(newly_loaded)}"
+
+
+def test_control_plane_blocks_disallowed_origin(tmp_path):
     with _make_client(tmp_path, profile="public") as client:
         bad = client.get("/api/v1/health", headers={"Origin": "https://evil.example.com"})
         assert bad.status_code == 403

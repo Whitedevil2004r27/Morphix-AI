@@ -1,0 +1,15 @@
+# Scoped BuildKit ignore file for deploy/Dockerfile.control-plane.
+# Includes only backend/requirements-control-plane.txt and backend/app/ (source, schemas, SQL migrations).
+# Excludes secrets, local databases, media, model weights, caches, and frontend artifacts.
+*
+!backend/
+backend/*
+!backend/requirements-control-plane.txt
+!backend/app/
+!backend/app/**
+backend/app/**/__pycache__/
+backend/app/**/*.pyc
+backend/app/**/*.pyo
+backend/app/**/*.sqlite*
+backend/app/**/*.db*
+backend/app/**/.env*

@@ -1,7 +1,8 @@
 # Morphix AI — Automated CI Pipeline (Local-Safe, Zero Cloud Spend)
-# Runs lint, tests, production build, and basic security hygiene checks.
-# External staging/production deployment jobs remain intentionally gated
-# behind manual approval and explicit repository secrets.
+# Runs frontend build & tests, backend Ruff lint, strict env/policy checks,
+# and lightweight control-plane isolation tests (no GPU or model weights required).
+# Windows DirectML dependencies stay isolated from Linux CI runners.
+# External staging deployment remains manually gated; production deploy is disabled.
 
 name: Morphix AI CI
 
@@ -52,10 +53,10 @@ jobs:
           path: dist/
           retention-days: 7
 
-  backend-lint-and-unit:
-    name: Backend Lint, Security & Core Tests
+  backend-lint-and-policy:
+    name: Backend Lint, Env Templates & Policy Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,13 +65,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
 
-      - name: Install Ruff & backend test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install ruff pytest httpx fastapi pydantic-settings pillow av numpy psutil cryptography python-multipart
+      - name: Install Ruff
+        run: pip install --no-cache-dir ruff==0.17.7
 
       - name: Run Ruff lint check
         run: ruff check backend/app backend/tests
@@ -81,24 +78,201 @@ jobs:
           import json, pathlib
           reg = json.loads(pathlib.Path('docs/RELEASE_GATE_REGISTRY.json').read_text(encoding='utf-8'))
           assert reg['policy']['public_ai_default'] == 'fail_closed_disabled'
+          print('RELEASE_GATE_POLICY_OK')
           "
 
-      - name: Verify no restricted model weights or secrets tracked in git
-        run: |
-          ! git ls-files | grep -E '(\.env$|\.onnx$|\.task$|\.sqlite3?$|\.pem$|\.key$)'
-
-      - name: Verify deployment manifests keep public AI disabled
+      - name: Verify no restricted model weights or real secrets tracked in git
         run: |
           python -c "
-          import pathlib
-          for p in ('deploy/.env.public.example', '.env.staging.example', '.env.production.example'):
-              text = pathlib.Path(p).read_text(encoding='utf-8')
-              assert 'MORPHIX_PUBLIC_AI_ENABLED=false' in text, f'{p} must keep MORPHIX_PUBLIC_AI_ENABLED=false'
+          import re, subprocess, sys
+          files = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          bad_ext = re.compile(r'(\.onnx(\..*)?$|\.task$|\.pth$|\.pt$|\.safetensors$|\.ckpt$|\.sqlite3?$|\.db$|\.pem$|\.key$)')
+          allowed_env = {'.env.example', '.env.staging.example', '.env.production.example', 'backend/.env.example', 'deploy/.env.public.example'}
+          bad = []
+          for f in files:
+              name = f.replace('\\\\', '/')
+              if (name.endswith('.env') or '/.env.' in name or name.startswith('.env.')) and name not in allowed_env:
+                  bad.append(f)
+              elif bad_ext.search(name):
+                  bad.append(f)
+          if bad:
+              print('FORBIDDEN_TRACKED_FILES:', bad, file=sys.stderr)
+              sys.exit(1)
+          print('TRACKED_FILES_CLEAN_OK')
           "
+
+      - name: Validate deployment environment templates strictly
+        run: |
+          python -c "
+          import json, pathlib, sys
+          templates = ('deploy/.env.public.example', '.env.staging.example', '.env.production.example')
+          for p in templates:
+              path = pathlib.Path(p)
+              assert path.is_file(), f'Missing required template: {p}'
+              seen = {}
+              for raw in path.read_text(encoding='utf-8').splitlines():
+                  line = raw.strip()
+                  if not line or line.startswith('#'):
+                      continue
+                  assert '=' in line, f'Malformed line in {p}: {line}'
+                  k, v = line.split('=', 1)
+                  k, v = k.strip(), v.strip()
+                  assert k not in seen, f'Duplicate key {k} in {p}'
+                  seen[k] = v
+              assert seen.get('MORPHIX_PUBLIC_AI_ENABLED') == 'false', f'{p}: MORPHIX_PUBLIC_AI_ENABLED must be false'
+              assert seen.get('MORPHIX_DEPLOYMENT_PROFILE') == 'public', f'{p}: MORPHIX_DEPLOYMENT_PROFILE must be public'
+              assert seen.get('MORPHIX_STRICT_SESSIONS') == 'true', f'{p}: MORPHIX_STRICT_SESSIONS must be true'
+              assert seen.get('MORPHIX_SESSION_COOKIE_SECURE') == 'true', f'{p}: MORPHIX_SESSION_COOKIE_SECURE must be true'
+              origins = json.loads(seen.get('MORPHIX_ORIGINS', '[]'))
+              assert origins and all(o.startswith('https://') for o in origins), f'{p}: origins must be explicit HTTPS'
+              hosts = json.loads(seen.get('MORPHIX_ALLOWED_HOSTS', '[]'))
+              assert hosts, f'{p}: allowed hosts must be non-empty'
+          print('ENV_TEMPLATES_VERIFIED_OK')
+          "
+
+  control-plane-isolation:
+    name: Slim Control-Plane Isolation & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements-control-plane.txt
+
+      - name: Install ONLY slim control-plane dependencies + lightweight test deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r backend/requirements-control-plane.txt pytest==9.2.0 httpx==0.29.0
+          pip check
+
+      - name: Verify heavy AI/CV/media packages are NOT installed
+        run: |
+          python -c "
+          import importlib.util, sys
+          forbidden = ('numpy', 'cv2', 'av', 'PIL', 'mediapipe', 'onnxruntime', 'torch')
+          present = [m for m in forbidden if importlib.util.find_spec(m) is not None]
+          if present:
+              print('HEAVY_DEPS_PRESENT:', present, file=sys.stderr)
+              sys.exit(1)
+          print('CONTROL_PLANE_DEPS_ISOLATED_OK')
+          "
+
+      - name: Run control-plane pytest suite
+        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py -q
+
+  control-plane-container:
+    name: Control-Plane Docker Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build slim control-plane image (local tag only)
+        env:
+          IMAGE_TAG: morphix-control-plane-smoke:${{ github.run_id }}-${{ github.run_attempt }}
+          CONTAINER_NAME: morphix-cp-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          echo "IMAGE_TAG=${IMAGE_TAG}" >> "$GITHUB_ENV"
+          echo "CONTAINER_NAME=${CONTAINER_NAME}" >> "$GITHUB_ENV"
+          docker build -f deploy/Dockerfile.control-plane -t "${IMAGE_TAG}" .
+          docker image inspect --format '{{.Id}}' "${IMAGE_TAG}"
+
+      - name: Start disposable container, verify runtime and HTTP endpoints
+        run: |
+          set -euo pipefail
+          docker run -d \
+            --name "${CONTAINER_NAME}" \
+            -p 127.0.0.1::8000 \
+            -e MORPHIX_DEPLOYMENT_PROFILE=public \
+            -e 'MORPHIX_ORIGINS=["https://staging.example.org"]' \
+            -e 'MORPHIX_ALLOWED_HOSTS=["127.0.0.1","localhost"]' \
+            -e MORPHIX_STRICT_SESSIONS=true \
+            -e MORPHIX_SESSION_COOKIE_ENABLED=true \
+            -e MORPHIX_SESSION_COOKIE_SECURE=true \
+            -e MORPHIX_PUBLIC_AI_ENABLED=false \
+            -e MORPHIX_WORKER_MODE=external \
+            "${IMAGE_TAG}"
+
+          # Wait for built-in Docker health check (bounded retry loop, up to 90s)
+          HEALTH="starting"
+          for i in $(seq 1 45); do
+            STATUS=$(docker inspect --format '{{.State.Status}}' "${CONTAINER_NAME}")
+            if [ "${STATUS}" != "running" ]; then
+              echo "Container exited early with status=${STATUS}" >&2
+              exit 1
+            fi
+            HEALTH=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${CONTAINER_NAME}")
+            if [ "${HEALTH}" = "healthy" ]; then
+              echo "Container healthy after attempt ${i}"
+              break
+            fi
+            if [ "${HEALTH}" = "unhealthy" ]; then
+              echo "Container became unhealthy" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "${HEALTH}" != "healthy" ]; then
+            echo "Container did not become healthy in time (last=${HEALTH})" >&2
+            exit 1
+          fi
+
+          # Verify non-root UID and absence of heavy AI/CV/media packages inside runtime
+          docker exec "${CONTAINER_NAME}" python -c "
+          import importlib.util, os, sys
+          uid = os.getuid()
+          assert uid != 0, f'Expected non-root UID, got {uid}'
+          forbidden = ('numpy', 'cv2', 'av', 'PIL', 'mediapipe', 'onnxruntime', 'torch')
+          present = [m for m in forbidden if importlib.util.find_spec(m) is not None]
+          assert not present, f'Unexpected heavy packages in runtime image: {present}'
+          print(f'[PASS] Runtime identity & deps: uid={uid}, forbidden_absent=True')
+          "
+
+          # Resolve dynamically assigned loopback port
+          HOST_PORT=$(docker port "${CONTAINER_NAME}" 8000/tcp | head -n1 | awk -F: '{print $NF}')
+          test -n "${HOST_PORT}"
+          echo "Testing container at http://127.0.0.1:${HOST_PORT}"
+
+          python scripts/smoke_control_plane_container.py --base-url "http://127.0.0.1:${HOST_PORT}"
+
+      - name: Capture limited diagnostic logs on failure
+        if: failure()
+        run: |
+          if [ -n "${CONTAINER_NAME:-}" ]; then
+            docker inspect --format 'Status={{.State.Status}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} ExitCode={{.State.ExitCode}}' "${CONTAINER_NAME}" || true
+            docker logs --tail 80 "${CONTAINER_NAME}" || true
+          fi
+
+      - name: Clean up disposable container and image
+        if: always()
+        run: |
+          rc=0
+          if [ -n "${CONTAINER_NAME:-}" ] && docker container inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
+            docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || rc=$?
+          fi
+          if [ -n "${IMAGE_TAG:-}" ] && docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1; then
+            docker rmi -f "${IMAGE_TAG}" >/dev/null 2>&1 || rc=$?
+          fi
+          echo "CLEANUP_EXIT_CODE=${rc}"
+          exit "${rc}"
 
   deploy-staging-gate:
     name: Staging Deployment Gate (Manual Approval Required)
-    needs: [frontend, backend-lint-and-unit]
+    needs: [frontend, backend-lint-and-policy, control-plane-isolation, control-plane-container]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     environment: staging

@@ -1,9 +1,9 @@
 # Morphix AI — Deployment Status Dashboard
 
-**Last Updated:** `2026-12-25`  
-**Git HEAD:** `5983fc5` (`origin/main`)  
+**Last Updated:** `2026-12-27`  
+**Active Local Branch:** `fix/ci-control-plane-readiness` (branched from `4dd0dcd`, **NOT pushed / NOT merged**)  
 **Budget Used:** **₹0 / \$0**  
-**External Resources Created:** **0** (awaiting explicit owner approval)
+**External Resources Created:** **0** (no cloud accounts, no deployments)
 
 ---
 
@@ -11,26 +11,31 @@
 
 | Environment | Status | Endpoint | AI Processing | Database |
 | --- | --- | --- | --- | --- |
-| **Local Windows Studio** | **VERIFIED & READY** | `http://127.0.0.1:5174` / `:8000` | Enabled (RTX 2050 DirectML, 5 models verified) | SQLite Schema 31 (34 tables) |
-| **Local Docker Staging (`deploy/`)** | **VERIFIED** (`G10 PASSED`) | `https://127.0.0.1:8443` | Disabled (`MORPHIX_PUBLIC_AI_ENABLED=false`) | PostgreSQL 16 TLS (32 tables) |
-| **Cloud Private Staging (₹0)** | **PREPARED — NOT DEPLOYED** | Pending approval | Disabled | Neon PG Free (proposed) |
+| **Local Windows Studio** | **VERIFIED & READY** | `http://127.0.0.1:5174` / `:8000` | Enabled locally (RTX 2050 DirectML, 5 models verified) | SQLite Schema 31 (34 tables) |
+| **Local Slim Control Plane** | **VERIFIED (ISOLATED VENV)** | TestClient (no heavy deps) | Fail-closed HTTP `503` | SQLite/PG compatible |
+| **Local Docker Staging (`deploy/`)** | **VERIFIED HISTORICALLY** (`G10 PASSED` in Phase 3.7) | `https://127.0.0.1:8443` | Disabled (`MORPHIX_PUBLIC_AI_ENABLED=false`) | PostgreSQL 16 TLS (32 tables) |
+| **GitHub Actions CI (Remote)** | **PENDING PUSH & REMOTE RUN** | `.github/workflows/ci.yml` | Disabled | N/A |
+| **Cloud Private Staging (₹0)** | **NOT DEPLOYED** | Pending owner approval | Disabled | Neon PG Free (proposed) |
 | **Public Production** | **BLOCKED (`EXTERNAL_GATES_PENDING`)** | Not provisioned | Fail-closed HTTP `503` | Not provisioned |
 
 ---
 
-## 2. Verification Matrix (Verified vs. Untested)
+## 2. Verification Matrix (Verified Locally vs. Remote / Untested)
 
-| Check / Component | Status | Evidence / Notes |
-| --- | --- | --- |
-| Ruff lint (`backend/app`, `backend/tests`) | **VERIFIED** | `All checks passed!` |
-| Frontend telemetry tests (`node --test`) | **VERIFIED** | `8 / 8 passed` |
-| Vite production build (`npm run build`) | **VERIFIED** | Built cleanly in `0.94 s` (`dist/`) |
-| Backend pytest (targeted suite) | **VERIFIED** | `99 passed in 58.21s` (`-c backend\pyproject.toml`) |
-| Git push & clean history (no secrets/weights) | **VERIFIED** | `1c7781c..5983fc5 main -> main` (228 files) |
-| GitHub Actions CI (`.github/workflows/ci.yml`) | **PROPOSED (LOCAL ONLY)** | Created locally; not yet pushed/run on GitHub |
-| Staging & Prod env templates | **PROPOSED (LOCAL ONLY)** | `.env.staging.example`, `.env.production.example` created |
-| Dependabot moderate alert (`#1`) | **OPEN** | Reported on push; review at GitHub Security tab |
-| Slim control-plane app + Dockerfile (`< 512 MB` RAM) | **VERIFIED (LOCAL)** | `app.control_plane` verified zero heavy CV/AI imports; `test_control_plane.py` added |
-| Live Neon / Upstash / Render / Cloudflare Pages | **UNTESTED** | Requires owner sign-in/account creation (zero external resources created) |
-| Live browser E2E post-hardening | **PENDING** | Launcher previously verified models; re-run interactively on `127.0.0.1:5174` |
-| Release Gates (`G01`–`G14`) | **8 PASSED / 1 PARTIAL / 5 BLOCKED** | See [docs/RELEASE_GATE_REGISTRY.json](docs/RELEASE_GATE_REGISTRY.json) |
+| Check / Component | Scope | Status | Actual Evidence |
+| --- | --- | --- | --- |
+| `.gitignore` template exceptions | Local Git | **VERIFIED** | `git check-ignore -v` confirms `.env.staging.example`, `.env.production.example`, `deploy/.env.public.example` unignored; `.env` & `backend/.env` still ignored |
+| Strict env template validation | Local Python | **VERIFIED** | `ENV_TEMPLATES_VERIFIED_OK` (all 3 templates exist, no duplicate keys, `MORPHIX_PUBLIC_AI_ENABLED=false`, `public` profile, strict sessions, HTTPS origins) |
+| Ruff lint (`backend/app`, `backend/tests`) | Full venv | **VERIFIED** | `All checks passed!` |
+| Full backend `pip check` | Full venv | **VERIFIED** | `No broken requirements found.` |
+| Slim control-plane `pip check` | Clean Python 3.11 venv | **VERIFIED** | `No broken requirements found.` |
+| Heavy-dependency isolation (`numpy`, `cv2`, `av`, `PIL`, `mediapipe`, `onnxruntime`, `torch`) | Clean Python 3.11 venv | **VERIFIED** | `CONTROL_PLANE_DEPS_ISOLATED_OK` |
+| Control-plane `pytest` (`test_control_plane.py`) | Clean Python 3.11 venv | **VERIFIED** | `6 passed, 1 warning in 2.90s` (includes session revoke + confirmed `DELETE` cleanup) |
+| Full backend `pytest` (`backend/tests`) | Full venv | **VERIFIED** | `256 passed, 1 skipped in 138.82s (0:02:18)` |
+| Frontend telemetry tests (`node --test`) | Local Node 24 | **VERIFIED** | `8 / 8 passed` (`162.44ms`) |
+| Vite production build (`npm.cmd run build`) | Local Node 24 | **VERIFIED** | `✓ built in 1.45s` (`dist/`) |
+| Docker control-plane build & startup | Local machine | **SKIPPED / UNVERIFIED** | `DOCKER_NOT_AVAILABLE` on Windows PATH |
+| GitHub Actions remote workflow run | GitHub | **NOT VERIFIED** | Branch `fix/ci-control-plane-readiness` has not been pushed yet |
+| Dependabot moderate alert (`#1`) | GitHub | **OPEN** | Reported previously on `main`; review at GitHub Security tab |
+| Live Neon / Upstash / Render / Cloudflare Pages | External Cloud | **UNTESTED** | Zero external accounts/resources created |
+| Release Gates (`G01`–`G14`) | Registry | **8 PASSED / 1 PARTIAL / 5 BLOCKED** | Unchanged; see [docs/RELEASE_GATE_REGISTRY.json](docs/RELEASE_GATE_REGISTRY.json) |
