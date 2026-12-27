@@ -24,7 +24,9 @@ jobs:
   frontend:
     name: Frontend Build & Telemetry Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -52,6 +54,17 @@ jobs:
           name: morphix-frontend-dist
           path: dist/
           retention-days: 7
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run frontend Docker packaging unit tests
+        run: python -m unittest scripts/test_verify_frontend_docker.py -v
+
+      - name: Build and verify frontend Docker image (HTTPS + Nginx)
+        run: python scripts/verify_frontend_docker.py --run-id "${{ github.run_id }}-${{ github.run_attempt }}"
 
   backend-lint-and-policy:
     name: Backend Lint, Env Templates & Policy Checks

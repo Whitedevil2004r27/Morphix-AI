@@ -1,0 +1,31 @@
+# Scoped BuildKit ignore file for deploy/Dockerfile.frontend.
+# Includes only tracked frontend entry points, intentional public demo assets, and deploy/nginx.conf.
+# Excludes secrets, .env files, node_modules, prior dist/ builds, backend, models, logs, reports,
+# and ignored local assets (such as root hero.png).
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!main.jsx
+!Home.jsx
+!Studio.jsx
+!Player.jsx
+!Face.jsx
+!scene.js
+!style.css
+!editor.css
+!public/
+public/*
+!public/hero.webp
+!public/mark.svg
+!public/original.mp4
+!public/original.webp
+!public/result.mp4
+!public/result.webp
+!src/
+!src/**
+src/**/*.test.*
+!deploy/
+deploy/*
+!deploy/nginx.conf
