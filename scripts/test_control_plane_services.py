@@ -18,8 +18,10 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
 import subprocess
 import sys
+import textwrap
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -142,37 +144,115 @@ def wait_http_ready(base_url: str, deadline_seconds: int = 30) -> None:
     raise RuntimeError(f"Service at {base_url} not ready within {deadline_seconds}s ({last_err})")
 
 
+def _summarize_probe_error(raw: str | None, *, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Return a concise, redacted single-line summary from probe stderr/stdout."""
+    lines = [ln.strip() for ln in (raw or "").splitlines() if ln.strip()]
+    summary = lines[-1] if lines else "no diagnostic output"
+    summary = re.sub(r"(://[^:/@\s]+:)[^@\s]+(@)", r"\1[REDACTED]\2", summary)
+    summary = re.sub(r"\b[0-9a-fA-F]{64}\b", "[REDACTED]", summary)
+    for secret in extra_secrets:
+        if secret:
+            summary = summary.replace(secret, "[REDACTED]")
+    if len(summary) > 200:
+        summary = summary[:197] + "..."
+    return summary
+
+
+def build_pg_tls_role_probe_script() -> str:
+    """Return multiline Python verifying PG verify-full TLS, morphix_app role, and SQLSTATE 42501."""
+    return textwrap.dedent(
+        """\
+        import json
+        from app.config import Settings
+        from app.database import db
+
+        cfg = Settings()
+        assert "sslmode=verify-full" in (cfg.database_url or ""), "missing sslmode=verify-full"
+        with db(cfg) as c:
+            row = c.execute(
+                "SELECT current_user AS usr, s.ssl AS ssl_on, s.version AS tls_ver "
+                "FROM pg_stat_ssl s WHERE s.pid = pg_backend_pid()"
+            ).fetchone()
+            assert row is not None, "pg_stat_ssl returned no row"
+            assert row["usr"] == "morphix_app", f"unexpected role: {row['usr']}"
+            assert bool(row["ssl_on"]) is True, "TLS not active on PG connection"
+            tls_ver = row["tls_ver"]
+
+        ddl_denied = False
+        try:
+            with db(cfg, True) as c:
+                c.execute("CREATE TABLE _morphix_priv_probe (id INT)")
+                c.rollback()
+                raise AssertionError("morphix_app unexpectedly permitted CREATE TABLE")
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                ddl_denied = True
+            else:
+                raise
+
+        assert ddl_denied, "morphix_app unexpectedly permitted CREATE TABLE"
+        print(
+            json.dumps(
+                {
+                    "role": "morphix_app",
+                    "ssl": True,
+                    "tls_version": tls_ver,
+                    "ddl_denied": True,
+                }
+            )
+        )
+        """
+    )
+
+
+def build_pg_workspace_state_probe_script() -> str:
+    """Return multiline Python querying parameterized workspace state from stdin."""
+    return textwrap.dedent(
+        """\
+        import json
+        import sys
+        from app.config import Settings
+        from app.database import db
+
+        owner = sys.stdin.read().strip()
+        assert owner, "missing workspace identifier on stdin"
+        with db(Settings()) as c:
+            row = c.execute(
+                "SELECT (revoked_at IS NOT NULL) AS is_revoked FROM workspaces WHERE owner=?",
+                (owner,),
+            ).fetchone()
+        print(
+            json.dumps(
+                {
+                    "exists": row is not None,
+                    "revoked": bool(row["is_revoked"]) if row else False,
+                }
+            )
+        )
+        """
+    )
+
+
 def verify_pg_tls_and_role_from_app(container_a: str) -> str:
     """Execute a live application connection check inside Container A without printing credentials."""
-    script = (
-        "import json; "
-        "from app.config import Settings; "
-        "from app.database import db; "
-        "cfg = Settings(); "
-        "assert 'sslmode=verify-full' in (cfg.database_url or ''), 'missing sslmode=verify-full'; "
-        "with db(cfg) as c: "
-        "    row = c.execute("
-        "        'SELECT current_user AS usr, s.ssl AS ssl_on, s.version AS tls_ver "
-        "         FROM pg_stat_ssl s WHERE s.pid = pg_backend_pid()'"
-        "    ).fetchone(); "
-        "    assert row['usr'] == 'morphix_app', f'unexpected role: {row[\"usr\"]}'; "
-        "    assert bool(row['ssl_on']) is True, 'TLS not active on PG connection'; "
-        "    tls_ver = row['tls_ver']; "
-        "ddl_denied = False; "
-        "try: "
-        "    with db(cfg, True) as c: "
-        "        c.execute('CREATE TABLE _morphix_priv_probe (id INT)'); "
-        "except Exception: "
-        "    ddl_denied = True; "
-        "assert ddl_denied, 'morphix_app unexpectedly permitted CREATE TABLE'; "
-        "print(json.dumps({'role': 'morphix_app', 'ssl': True, 'tls_version': tls_ver, 'ddl_denied': True}))"
-    )
-    out = subprocess.check_output(
-        ["docker", "exec", container_a, "python", "-c", script],
-        text=True,
-        timeout=20,
-    ).strip()
-    info = parse_json_obj(out.splitlines()[-1])
+    script = build_pg_tls_role_probe_script()
+    try:
+        out = subprocess.check_output(
+            ["docker", "exec", container_a, "python", "-c", script],
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=20,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        detail = _summarize_probe_error(exc.stderr or exc.output)
+        raise RuntimeError(
+            f"PostgreSQL TLS/role probe failed in {container_a} (exit={exc.returncode}): {detail}"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"PostgreSQL TLS/role probe timed out in {container_a}") from None
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert lines, f"PostgreSQL TLS/role probe produced empty output in {container_a}"
+    info = parse_json_obj(lines[-1])
     return (
         f"role={info['role']}, ssl={info['ssl']}, "
         f"tls_version={info.get('tls_version')}, ddl_denied={info['ddl_denied']}"
@@ -181,25 +261,27 @@ def verify_pg_tls_and_role_from_app(container_a: str) -> str:
 
 def query_pg_workspace_state(container_a: str, workspace_id: str) -> dict:
     """Confirm PostgreSQL workspace row state via stdin (never passes owner hash in argv or logs)."""
-    script = (
-        "import json, sys; "
-        "from app.config import Settings; "
-        "from app.database import db; "
-        "owner = sys.stdin.read().strip(); "
-        "with db(Settings()) as c: "
-        "    row = c.execute("
-        "        'SELECT (revoked_at IS NOT NULL) AS is_revoked FROM workspaces WHERE owner=?', "
-        "        (owner,)"
-        "    ).fetchone(); "
-        "print(json.dumps({'exists': row is not None, 'revoked': bool(row['is_revoked']) if row else False}))"
-    )
-    out = subprocess.check_output(
-        ["docker", "exec", "-i", container_a, "python", "-c", script],
-        input=workspace_id,
-        text=True,
-        timeout=15,
-    ).strip()
-    return parse_json_obj(out.splitlines()[-1])
+    script = build_pg_workspace_state_probe_script()
+    try:
+        out = subprocess.check_output(
+            ["docker", "exec", "-i", container_a, "python", "-c", script],
+            input=workspace_id,
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=15,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        detail = _summarize_probe_error(
+            exc.stderr or exc.output, extra_secrets=(workspace_id,)
+        )
+        raise RuntimeError(
+            f"PostgreSQL workspace probe failed in {container_a} (exit={exc.returncode}): {detail}"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"PostgreSQL workspace probe timed out in {container_a}") from None
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert lines, f"PostgreSQL workspace probe produced empty output in {container_a}"
+    return parse_json_obj(lines[-1])
 
 
 def verify_retry_after_header(headers: dict[str, str], max_window: int = 60) -> int:

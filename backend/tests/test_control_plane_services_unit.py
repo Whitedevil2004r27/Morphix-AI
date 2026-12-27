@@ -8,12 +8,17 @@ Docker/PostgreSQL/Valkey execution.
 
 from __future__ import annotations
 
+import io
+import json
 import pathlib
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
+import types
+from contextlib import contextmanager
 
 import pytest
 import uvicorn
@@ -231,3 +236,282 @@ def test_integration_suite_logic_against_simulated_dual_instances(tmp_path):
         th_b.join(timeout=5)
         for _, t in restarted_servers:
             t.join(timeout=5)
+
+
+class _PgError(Exception):
+    def __init__(self, message: str, sqlstate: str | None = None) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+class _FakeCursor:
+    def __init__(self, row: dict | None) -> None:
+        self._row = row
+
+    def fetchone(self) -> dict | None:
+        return self._row
+
+
+def _exec_probe_script(
+    script: str,
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_settings_cls: type,
+    fake_db_fn,
+    stdin_text: str = "",
+) -> str:
+    """Compile (exec mode) and execute a captured probe payload with stubbed app modules."""
+    code = compile(script, "<pg_probe>", "exec")
+    fake_config = types.ModuleType("app.config")
+    fake_config.Settings = fake_settings_cls
+    fake_database = types.ModuleType("app.database")
+    fake_database.db = fake_db_fn
+    monkeypatch.setitem(sys.modules, "app.config", fake_config)
+    monkeypatch.setitem(sys.modules, "app.database", fake_database)
+    stdout_buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout_buf)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
+    exec(code, {"__name__": "__main__"})  # noqa: S102
+    return stdout_buf.getvalue().strip()
+
+
+def test_verify_pg_tls_probe_subprocess_argv_compiles_and_parses(monkeypatch):
+    captured: dict = {}
+
+    def fake_check_output(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return json.dumps(
+            {
+                "role": "morphix_app",
+                "ssl": True,
+                "tls_version": "TLSv1.3",
+                "ddl_denied": True,
+            }
+        )
+
+    monkeypatch.setattr(svc.subprocess, "check_output", fake_check_output)
+    result = svc.verify_pg_tls_and_role_from_app("morphix-cp-a")
+
+    cmd = captured["cmd"]
+    assert cmd[:5] == ["docker", "exec", "morphix-cp-a", "python", "-c"]
+    assert len(cmd) == 6
+    assert captured["kwargs"]["text"] is True
+    assert captured["kwargs"]["timeout"] == 20
+    assert captured["kwargs"]["stderr"] == subprocess.PIPE
+
+    # Must compile cleanly under Python 3.11 exec mode (single-line `; with` raises SyntaxError).
+    compile(cmd[5], "<pg_tls_role_probe>", "exec")
+    assert result == "role=morphix_app, ssl=True, tls_version=TLSv1.3, ddl_denied=True"
+
+
+def test_pg_tls_probe_payload_accepts_only_sqlstate_42501_and_rolls_back(monkeypatch):
+    captured_scripts: list[str] = []
+
+    def capture_only(cmd, **kwargs):
+        captured_scripts.append(cmd[5])
+        return '{"role":"morphix_app","ssl":true,"tls_version":"TLSv1.3","ddl_denied":true}'
+
+    monkeypatch.setattr(svc.subprocess, "check_output", capture_only)
+    svc.verify_pg_tls_and_role_from_app("morphix-cp-a")
+    script = captured_scripts[0]
+
+    class _FakeSettings:
+        database_url = "postgresql://morphix_app:pw@postgres:5432/morphix?sslmode=verify-full"
+
+    def make_fake_db(ddl_behavior: str, tracker: dict):
+        class _FakeConn:
+            def execute(self, sql: str, params=()):
+                if "pg_stat_ssl" in sql:
+                    return _FakeCursor({"usr": "morphix_app", "ssl_on": True, "tls_ver": "TLSv1.3"})
+                if "CREATE TABLE" in sql:
+                    tracker["ddl_attempted"] += 1
+                    if ddl_behavior == "42501":
+                        raise _PgError("permission denied for schema public", sqlstate="42501")
+                    if ddl_behavior == "08006":
+                        raise _PgError("connection failure", sqlstate="08006")
+                    if ddl_behavior == "runtime":
+                        raise RuntimeError("transient transport reset")
+                    return _FakeCursor(None)
+                raise AssertionError(f"Unexpected SQL: {sql}")
+
+            def rollback(self) -> None:
+                tracker["conn_rollbacks"] += 1
+
+        @contextmanager
+        def _fake_db(_cfg, write: bool = False):
+            conn = _FakeConn()
+            try:
+                yield conn
+                if write:
+                    tracker["write_commits"] += 1
+            except BaseException:
+                if write:
+                    tracker["ctx_rollbacks"] += 1
+                raise
+
+        return _fake_db
+
+    # 1. SQLSTATE 42501 satisfies the least-privilege assertion cleanly.
+    t_ok = {"ddl_attempted": 0, "conn_rollbacks": 0, "ctx_rollbacks": 0, "write_commits": 0}
+    out = _exec_probe_script(
+        script,
+        monkeypatch=monkeypatch,
+        fake_settings_cls=_FakeSettings,
+        fake_db_fn=make_fake_db("42501", t_ok),
+    )
+    assert json.loads(out) == {
+        "role": "morphix_app",
+        "ssl": True,
+        "tls_version": "TLSv1.3",
+        "ddl_denied": True,
+    }
+    assert t_ok["ddl_attempted"] == 1
+    assert t_ok["ctx_rollbacks"] == 1
+    assert t_ok["write_commits"] == 0
+
+    # 2. Unrelated PostgreSQL error (non-42501 SQLSTATE) must propagate and NOT satisfy check.
+    t_conn = {"ddl_attempted": 0, "conn_rollbacks": 0, "ctx_rollbacks": 0, "write_commits": 0}
+    with pytest.raises(_PgError, match="connection failure"):
+        _exec_probe_script(
+            script,
+            monkeypatch=monkeypatch,
+            fake_settings_cls=_FakeSettings,
+            fake_db_fn=make_fake_db("08006", t_conn),
+        )
+    assert t_conn["ctx_rollbacks"] == 1
+    assert t_conn["write_commits"] == 0
+
+    # 3. Unrelated Python exception must propagate and NOT satisfy check.
+    t_rt = {"ddl_attempted": 0, "conn_rollbacks": 0, "ctx_rollbacks": 0, "write_commits": 0}
+    with pytest.raises(RuntimeError, match="transient transport reset"):
+        _exec_probe_script(
+            script,
+            monkeypatch=monkeypatch,
+            fake_settings_cls=_FakeSettings,
+            fake_db_fn=make_fake_db("runtime", t_rt),
+        )
+    assert t_rt["ctx_rollbacks"] == 1
+    assert t_rt["write_commits"] == 0
+
+    # 4. Unexpected CREATE TABLE success must roll back explicitly and fail with AssertionError.
+    t_esc = {"ddl_attempted": 0, "conn_rollbacks": 0, "ctx_rollbacks": 0, "write_commits": 0}
+    with pytest.raises(AssertionError, match="unexpectedly permitted CREATE TABLE"):
+        _exec_probe_script(
+            script,
+            monkeypatch=monkeypatch,
+            fake_settings_cls=_FakeSettings,
+            fake_db_fn=make_fake_db("allow", t_esc),
+        )
+    assert t_esc["ddl_attempted"] == 1
+    assert t_esc["conn_rollbacks"] == 1
+    assert t_esc["ctx_rollbacks"] == 1
+    assert t_esc["write_commits"] == 0
+
+
+def test_query_pg_workspace_state_stdin_compiles_and_executes(monkeypatch):
+    ws_id = "a" * 64
+    captured: dict = {}
+
+    def fake_check_output(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return '{"exists": true, "revoked": false}'
+
+    monkeypatch.setattr(svc.subprocess, "check_output", fake_check_output)
+    parsed = svc.query_pg_workspace_state("morphix-cp-a", ws_id)
+
+    cmd = captured["cmd"]
+    assert cmd[:6] == ["docker", "exec", "-i", "morphix-cp-a", "python", "-c"]
+    assert len(cmd) == 7
+    assert captured["kwargs"]["input"] == ws_id
+    assert captured["kwargs"]["text"] is True
+    assert captured["kwargs"]["timeout"] == 15
+    assert captured["kwargs"]["stderr"] == subprocess.PIPE
+    # Workspace identifier must never appear in argv or source payload.
+    assert all(ws_id not in part for part in cmd)
+    assert parsed == {"exists": True, "revoked": False}
+
+    script = cmd[6]
+    compile(script, "<pg_ws_state_probe>", "exec")
+
+    seen_queries: list[tuple[str, tuple]] = []
+
+    class _FakeSettings:
+        pass
+
+    def make_ws_db(row_result: dict | None):
+        class _Conn:
+            def execute(self, sql: str, params=()):
+                seen_queries.append((sql, tuple(params)))
+                return _FakeCursor(row_result)
+
+        @contextmanager
+        def _db(_cfg, _write: bool = False):
+            yield _Conn()
+
+        return _db
+
+    out_active = _exec_probe_script(
+        script,
+        monkeypatch=monkeypatch,
+        fake_settings_cls=_FakeSettings,
+        fake_db_fn=make_ws_db({"is_revoked": False}),
+        stdin_text=ws_id,
+    )
+    assert json.loads(out_active) == {"exists": True, "revoked": False}
+    assert seen_queries[-1][1] == (ws_id,)
+    assert "WHERE owner=?" in seen_queries[-1][0]
+
+    out_revoked = _exec_probe_script(
+        script,
+        monkeypatch=monkeypatch,
+        fake_settings_cls=_FakeSettings,
+        fake_db_fn=make_ws_db({"is_revoked": True}),
+        stdin_text=ws_id,
+    )
+    assert json.loads(out_revoked) == {"exists": True, "revoked": True}
+
+    out_missing = _exec_probe_script(
+        script,
+        monkeypatch=monkeypatch,
+        fake_settings_cls=_FakeSettings,
+        fake_db_fn=make_ws_db(None),
+        stdin_text=ws_id,
+    )
+    assert json.loads(out_missing) == {"exists": False, "revoked": False}
+
+
+def test_pg_probe_errors_are_concise_and_redacted(monkeypatch):
+    secret_ws = "f" * 64
+    secret_pw = "PgS3cr3tPass!"
+
+    def fail_tls(cmd, **kwargs):
+        raise subprocess.CalledProcessError(
+            returncode=1,
+            cmd=cmd,
+            stderr=f"Traceback...\nRuntimeError: connect postgresql://morphix_app:{secret_pw}@pg:5432/db failed",
+        )
+
+    monkeypatch.setattr(svc.subprocess, "check_output", fail_tls)
+    with pytest.raises(RuntimeError) as tls_exc:
+        svc.verify_pg_tls_and_role_from_app("morphix-cp-a")
+    tls_msg = str(tls_exc.value)
+    assert secret_pw not in tls_msg
+    assert "pg_stat_ssl" not in tls_msg
+    assert "exit=1" in tls_msg
+
+    def fail_ws(cmd, **kwargs):
+        raise subprocess.CalledProcessError(
+            returncode=1,
+            cmd=cmd,
+            stderr=f"Traceback...\nRuntimeError: lookup failed for {secret_ws}",
+        )
+
+    monkeypatch.setattr(svc.subprocess, "check_output", fail_ws)
+    with pytest.raises(RuntimeError) as ws_exc:
+        svc.query_pg_workspace_state("morphix-cp-a", secret_ws)
+    ws_msg = str(ws_exc.value)
+    assert secret_ws not in ws_msg
+    assert "SELECT (revoked_at" not in ws_msg
+    assert "exit=1" in ws_msg
