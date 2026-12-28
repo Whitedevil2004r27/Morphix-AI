@@ -60,7 +60,9 @@ import {
   canRunStudioProcessing,
   createPendingRecoveryTracker,
   createRequestGuard,
+  dispatchPendingRecovery,
   loadStudioStatus,
+  runStudioSubmissionRecovery,
 } from "./src/serverStatus";
 
 export function useURL(file) {
@@ -445,7 +447,13 @@ export default function Studio({
     detState.stale,
   ]);
   const activeGenId = useRef(null);
+  const analyzing = useRef(false);
   const submitting = useRef(false);
+  const recoveringSubmission = useRef(false);
+  const activeDraftIdRef = useRef(p.id);
+  activeDraftIdRef.current = p.id;
+  const genBusyRef = useRef(genState.busy);
+  genBusyRef.current = genState.busy;
   const cancelSent = useRef(false);
   useEffect(() => {
     if (!genState.busy || genState.stale) return;
@@ -455,43 +463,46 @@ export default function Studio({
     );
     return () => clearTimeout(t);
   }, [genState.busy, genState.stale, genState.updated]);
-  async function recoverSubmission() {
-    if (
-      !canRunStudioProcessing(studioStatusRef.current.snapshot, {
-        checking: studioStatusRef.current.checking,
-      })
-    ) {
-      tell(
-        studioStatusRef.current.snapshot?.status === "control_plane"
-          ? "Control plane connected. Use the full local backend to recover submitted jobs."
-          : "Local backend unavailable. Your pending job information is preserved.",
-      );
-      return;
-    }
-    const ctrl = new AbortController();
-    genAbort.current = ctrl;
-    setGenState((s) => ({
-      ...s,
-      busy: true,
-      error: "",
-      message: "Finding submitted job…",
-    }));
-    try {
-      const { data } = await request("/workspace", { signal: ctrl.signal });
-      if (ctrl.signal.aborted) return;
-      const match = data.jobs.filter(
-        (j) => j.kind === "jobs" && j.project_id === p.submittingProject,
-      );
-      if (match.length !== 1) throw Error();
-      await generateVideo(match[0].id);
-    } catch {
-      if (!ctrl.signal.aborted)
+  function recoverSubmission() {
+    return runStudioSubmissionRecovery({
+      projectId: p.submittingProject,
+      draftId: p.id,
+      getLiveState: () => ({
+        ...studioStatusRef.current,
+        draftId: activeDraftIdRef.current,
+        submitting: submitting.current,
+        recovering: recoveringSubmission.current,
+        genBusy: genBusyRef.current,
+      }),
+      setRecovering: (v) => {
+        recoveringSubmission.current = v;
+      },
+      setAbortController: (c) => {
+        genAbort.current = c;
+      },
+      getAbortController: () => genAbort.current,
+      fetchWorkspace: (signal) => request("/workspace", { signal }),
+      onStart: () =>
+        setGenState((s) => ({
+          ...s,
+          busy: true,
+          error: "",
+          message: "Finding submitted job…",
+        })),
+      onResumeJob: (jobId) => generateVideo(jobId),
+      onUnconfirmed: () =>
         setGenState((s) => ({
           ...s,
           busy: false,
           error: "Submission unconfirmed. Check Processing and reconnect.",
-        }));
-    }
+        })),
+      onBlocked: (snap) =>
+        tell(
+          snap?.status === "control_plane"
+            ? "Control plane connected. Use the full local backend to recover submitted jobs."
+            : "Local backend unavailable. Your pending job information is preserved.",
+        ),
+    });
   }
   const renderDevice = p.device || "auto";
   const [uploadRatio, uploading] = useState(null);
@@ -531,18 +542,24 @@ export default function Studio({
   }, [connection]);
 
   useEffect(() => {
-    const actions = recoveryTrackerRef.current.claim(studioSnap, p, {
+    dispatchPendingRecovery({
+      tracker: recoveryTrackerRef.current,
+      snapshot: studioSnap,
+      draft: p,
       checking: studioChecking,
+      activeDetection: Boolean(
+        analyzing.current || detAbort.current || detState.busy,
+      ),
+      activeGeneration: Boolean(
+        submitting.current ||
+          recoveringSubmission.current ||
+          genAbort.current ||
+          genState.busy,
+      ),
+      onAnalyze: (resumeId) => analyzeVideo(resumeId),
+      onGenerate: (resumeId) => generateVideo(resumeId),
+      onRecoverSubmission: () => recoverSubmission(),
     });
-    for (const act of actions) {
-      if (act.kind === "detection" || act.kind === "scan") {
-        analyzeVideo(act.resumeId);
-      } else if (act.kind === "generation") {
-        generateVideo(act.resumeId);
-      } else if (act.kind === "submission") {
-        recoverSubmission();
-      }
-    }
   }, [
     studioSnap,
     studioChecking,
@@ -769,7 +786,10 @@ export default function Studio({
     }
     if (
       !p.video ||
+      analyzing.current ||
       detState.busy ||
+      submitting.current ||
+      recoveringSubmission.current ||
       genState.busy ||
       (!resume &&
         (p.pendingGeneration || p.pendingDetection || p.submittingProject))
@@ -779,9 +799,15 @@ export default function Studio({
       tell("Confirm media permission before analyzing video.");
       return;
     }
+    const draftId = p.id;
+    analyzing.current = true;
     detAbort.current?.abort();
     const ctrl = new AbortController();
     detAbort.current = ctrl;
+    const isStale = () =>
+      ctrl.signal.aborted ||
+      !studioStatusRef.current.mounted ||
+      activeDraftIdRef.current !== draftId;
     activeJobId.current = null;
     setDetState({
       busy: true,
@@ -804,7 +830,7 @@ export default function Studio({
         );
         uploaded = result.data;
         uploading(null);
-        if (ctrl.signal.aborted) return;
+        if (isStale()) return;
         update({ serverVideoId: uploaded.id, sourceFps: uploaded.fps });
       }
       setDetState((s) => ({
@@ -819,7 +845,7 @@ export default function Studio({
         let previous=[];
         if(p.serverVideoId){
           const {data}=await request("/workspace",{signal:ctrl.signal});
-          if(ctrl.signal.aborted)return;
+          if(isStale())return;
           previous=data.jobs.filter(j=>j.kind==="detections" && j.video_id===uploaded.id).map(j=>j.id);
         }
         if(p.pendingScan){
@@ -832,7 +858,7 @@ export default function Studio({
         }else{
           const checkpoint=update({pendingScan:previous});
           if(!checkpoint || !(await store(checkpoint,true)))throw Error("Save the draft before analyzing.");
-          if(ctrl.signal.aborted)return;
+          if(isStale())return;
         }
       }
       const { data: created } = resume
@@ -850,7 +876,7 @@ export default function Studio({
             },
             ctrl.signal,
           );
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
       const jobId = created.id;
       if (!jobId || (created.video_id && created.video_id!==uploaded.id) || (resume && resume !== jobId))
         throw Error("Unexpected analysis response.");
@@ -863,14 +889,14 @@ export default function Studio({
       setDetState((s) => ({ ...s, jobId, status: created.state, stale: false }));
 
       let latest = created;
-      while (!ctrl.signal.aborted && !ended.has(latest.state)) {
+      while (!isStale() && !ended.has(latest.state)) {
         await new Promise((r) => setTimeout(r, 250));
-        if (ctrl.signal.aborted) break;
+        if (isStale()) break;
         const { data: poll } = await getDetection(jobId, {
           includeFrames: false,
           signal: ctrl.signal,
         });
-        if (ctrl.signal.aborted || activeJobId.current !== jobId) return;
+        if (isStale() || activeJobId.current !== jobId) return;
         if (poll.id !== jobId) throw Error("Unexpected analysis response.");
         latest = poll;
         const pct = poll.progress ?? 0;
@@ -889,7 +915,7 @@ export default function Studio({
         }));
       }
 
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
 
       if (latest.state === "cancelled") {
         update({ pendingDetection: null });
@@ -928,7 +954,7 @@ export default function Studio({
         }),
       );
 
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
       const nextRefsByTrack = {};
       update({
         serverVideoId: uploaded.id,
@@ -960,7 +986,12 @@ export default function Studio({
         error: "",
       });
     } catch (e) {
-      if (ctrl.signal.aborted) return;
+      if (
+        ctrl.signal.aborted ||
+        !studioStatusRef.current.mounted ||
+        activeDraftIdRef.current !== draftId
+      )
+        return;
       uploading(null);
       if (e.status === 404)
         update({
@@ -982,6 +1013,11 @@ export default function Studio({
         message: "",
         error: e?.message || "Unable to analyze video.",
       });
+    } finally {
+      if (detAbort.current === ctrl) {
+        detAbort.current = null;
+        analyzing.current = false;
+      }
     }
   }
 
@@ -1086,6 +1122,7 @@ export default function Studio({
     }
     if (
       submitting.current ||
+      recoveringSubmission.current ||
       (!resume && (p.pendingGeneration || p.submittingProject))
     )
       return;
@@ -1116,12 +1153,18 @@ export default function Studio({
       )
         return;
     }
+    const draftId = p.id;
     const runSeq = ++genRunSeq.current;
     submitting.current = true;
     cancelSent.current = false;
     genAbort.current?.abort();
     const ctrl = new AbortController();
     genAbort.current = ctrl;
+    const isStale = () =>
+      ctrl.signal.aborted ||
+      genRunSeq.current !== runSeq ||
+      !studioStatusRef.current.mounted ||
+      activeDraftIdRef.current !== draftId;
     activeGenId.current = resume;
     update({ generatedVideo: null, generatedJob: null });
     setGenState({
@@ -1154,7 +1197,7 @@ export default function Studio({
         : await snapshot(p, ctrl.signal, {
             reuseUploaded: Boolean(p.serverVideoId),
           });
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
       if (!resume) {
         // Commit the unique immutable snapshot ID before a POST can become ambiguous.
         const checkpoint = update({
@@ -1163,7 +1206,7 @@ export default function Studio({
         });
         if (!checkpoint || !(await store(checkpoint, true)))
           throw Error("Save the draft before starting generation.");
-        if (ctrl.signal.aborted) return;
+        if (isStale()) return;
       }
       const { data: created } = resume
         ? await getJob(resume, ctrl.signal)
@@ -1177,7 +1220,7 @@ export default function Studio({
             },
             ctrl.signal,
           );
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
       const jobId = created.id;
       if (
         !jobId ||
@@ -1185,7 +1228,7 @@ export default function Studio({
         (savedProj.id && created.project_id !== savedProj.id)
       )
         throw Error("Generation does not match this draft.");
-      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
+      if (isStale()) return;
       activeGenId.current = jobId;
       update({
         submittingProject: null,
@@ -1214,16 +1257,11 @@ export default function Studio({
       }));
 
       let latest = created;
-      while (!ctrl.signal.aborted && !ended.has(latest.state)) {
+      while (!isStale() && !ended.has(latest.state)) {
         await new Promise((r) => setTimeout(r, 350));
-        if (ctrl.signal.aborted || genRunSeq.current !== runSeq) break;
+        if (isStale()) break;
         const { data: poll } = await getJob(jobId, ctrl.signal);
-        if (
-          ctrl.signal.aborted ||
-          genRunSeq.current !== runSeq ||
-          activeGenId.current !== jobId
-        )
-          return;
+        if (isStale() || activeGenId.current !== jobId) return;
         if (poll.id !== jobId || poll.project_id !== created.project_id)
           throw Error("Unexpected generation response.");
         const changed =
@@ -1258,7 +1296,7 @@ export default function Studio({
         }));
       }
 
-      if (ctrl.signal.aborted) return;
+      if (isStale()) return;
 
       if (latest.state === "cancelled") {
         update({ pendingGeneration: null });
@@ -1296,10 +1334,10 @@ export default function Studio({
       }));
       // Keep the completed id if transferring the preview is interrupted.
       const { data: mp4Blob } = await downloadOutput(jobId, ctrl.signal);
-      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
+      if (isStale()) return;
 
       await verifyPreview(mp4Blob, ctrl.signal);
-      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
+      if (isStale()) return;
       update({
         generatedVideo: mp4Blob,
         pendingGeneration: null,
@@ -1329,7 +1367,13 @@ export default function Studio({
         error: "",
       });
     } catch (e) {
-      if (ctrl.signal.aborted || genRunSeq.current !== runSeq) return;
+      if (
+        ctrl.signal.aborted ||
+        genRunSeq.current !== runSeq ||
+        !studioStatusRef.current.mounted ||
+        activeDraftIdRef.current !== draftId
+      )
+        return;
       const uncertain = e.status === 0 || e.status >= 500;
       const inaccessible = [401, 403, 404, 410].includes(e.status);
       if (inaccessible) {
@@ -1358,6 +1402,9 @@ export default function Studio({
     } finally {
       if (genRunSeq.current === runSeq) {
         submitting.current = false;
+        if (genAbort.current === ctrl) {
+          genAbort.current = null;
+        }
       }
     }
   }
@@ -2606,7 +2653,7 @@ export default function Studio({
           </a>
         ) : p.submittingProject ? (
           <button
-            disabled={!studioVm.canRunProcessing}
+            disabled={!studioVm.canRunProcessing || genState.busy}
             onClick={recoverSubmission}
           >
             Find submitted job

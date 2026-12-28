@@ -17,6 +17,7 @@ import {
   classifyHealth,
   createPendingRecoveryTracker,
   createRequestGuard,
+  dispatchPendingRecovery,
   executeSessionRevocation,
   guardLiveServerCopyAction,
   isValidHealthPayload,
@@ -25,6 +26,7 @@ import {
   loadServerCopiesSnapshot,
   loadStudioStatus,
   requiresIssuedSession,
+  runStudioSubmissionRecovery,
   SESSION_REVOKE_PROMPT,
 } from "./serverStatus.js";
 
@@ -1418,4 +1420,491 @@ test("Synthetic pending draft survives limited/offline mode and initiates at mos
   assert.equal(recoveryLookups, 2);
   assert.equal(uploadPosts, 0);
   assert.equal(processPosts, 0);
+});
+
+test("Active fresh submission and scan never trigger competing recovery, preserve controller identity, and abort cleanly on unmount", async () => {
+  const fullSnap = await loadStudioStatus({
+    fetchHealth: async () => ({
+      data: { ...FULL_LOCAL_HEALTH, replacement_available: true, ai_available: true },
+    }),
+    fetchCapabilities: async () => ({
+      data: { ...FULL_CAPABILITIES, replacement_available: true },
+    }),
+  });
+
+  async function runActiveSubmissionFlow({ unmountWhilePending = false } = {}) {
+    const tracker = createPendingRecoveryTracker();
+    let mounted = true;
+    let submitting = false;
+    let recovering = false;
+    let genAbort = null;
+    let draft = {
+      id: "draft-active-1",
+      pendingDetection: null,
+      pendingScan: null,
+      pendingGeneration: null,
+      submittingProject: null,
+    };
+    let genState = { busy: false, error: "", jobId: null };
+    let workspaceCalls = 0;
+    let submitCalls = 0;
+    const monitoredJobs = [];
+    const submitDeferred = deferred();
+
+    const triggerRecovery = () =>
+      dispatchPendingRecovery({
+        tracker,
+        snapshot: fullSnap,
+        draft,
+        checking: false,
+        activeDetection: false,
+        activeGeneration: Boolean(
+          submitting || recovering || genAbort || genState.busy,
+        ),
+        onAnalyze: () => {
+          throw new Error("Unexpected detection recovery");
+        },
+        onGenerate: (jobId) => {
+          monitoredJobs.push("duplicate-recovery:" + jobId);
+        },
+        onRecoverSubmission: () =>
+          runStudioSubmissionRecovery({
+            projectId: draft.submittingProject,
+            draftId: draft.id,
+            getLiveState: () => ({
+              snapshot: fullSnap,
+              checking: false,
+              mounted,
+              draftId: draft.id,
+              submitting,
+              recovering,
+              genBusy: genState.busy,
+            }),
+            setRecovering: (v) => {
+              recovering = v;
+            },
+            setAbortController: (c) => {
+              genAbort = c;
+            },
+            getAbortController: () => genAbort,
+            fetchWorkspace: async () => {
+              workspaceCalls += 1;
+              return { data: { jobs: [] } };
+            },
+            onStart: () => {
+              genState = { ...genState, busy: true, error: "" };
+            },
+            onResumeJob: async (jobId) => {
+              monitoredJobs.push("resumed:" + jobId);
+            },
+            onUnconfirmed: () => {
+              genState = {
+                ...genState,
+                busy: false,
+                error: "Submission unconfirmed. Check Processing and reconnect.",
+              };
+            },
+          }),
+      });
+
+    // 1. Fresh generation starts, claims genAbort, persists submittingProject checkpoint
+    submitting = true;
+    const submitCtrl = new AbortController();
+    genAbort = submitCtrl;
+    genState = { busy: true, error: "", jobId: null };
+    draft = { ...draft, submittingProject: "proj-active-99" };
+
+    // Hold single job-creation request open with submitCtrl.signal
+    submitCalls += 1;
+    const submitPromise = submitDeferred.promise;
+
+    // 2. Render with updated draft, status refresh, and manual recovery click during active submission
+    triggerRecovery();
+    triggerRecovery();
+    const manualDuringActive = await runStudioSubmissionRecovery({
+      projectId: draft.submittingProject,
+      draftId: draft.id,
+      getLiveState: () => ({
+        snapshot: fullSnap,
+        checking: false,
+        mounted,
+        draftId: draft.id,
+        submitting,
+        recovering,
+        genBusy: genState.busy,
+      }),
+      setRecovering: (v) => {
+        recovering = v;
+      },
+      setAbortController: (c) => {
+        genAbort = c;
+      },
+      getAbortController: () => genAbort,
+      fetchWorkspace: async () => {
+        workspaceCalls += 1;
+        return { data: { jobs: [] } };
+      },
+      onResumeJob: async () => {},
+      onUnconfirmed: () => {
+        genState = { ...genState, busy: false, error: "Spurious" };
+      },
+    });
+    assert.equal(manualDuringActive.status, "active_operation");
+
+    const duringPending = {
+      workspaceCalls,
+      submitCalls,
+      busy: genState.busy,
+      error: genState.error,
+      controllerPreserved: genAbort === submitCtrl,
+      claimNotConsumed: !tracker.hasClaimed(
+        "submission:draft-active-1:proj-active-99",
+      ),
+    };
+
+    if (unmountWhilePending) {
+      mounted = false;
+      genAbort?.abort();
+      submitDeferred.resolve({
+        id: "job-late-88",
+        project_id: "proj-active-99",
+        state: "queued",
+      });
+      await submitPromise;
+      // Late completion ignored after unmount
+      if (!submitCtrl.signal.aborted && mounted) {
+        monitoredJobs.push("job-late-88");
+      }
+      return {
+        ...duringPending,
+        originalSignalAborted: submitCtrl.signal.aborted,
+        monitoredJobs,
+      };
+    }
+
+    // 3. Legitimate completion enters monitoring for exactly one job; pendingGeneration write must not duplicate
+    submitDeferred.resolve({
+      id: "job-active-77",
+      project_id: "proj-active-99",
+      state: "queued",
+    });
+    const created = await submitPromise;
+    if (!submitCtrl.signal.aborted && mounted) {
+      draft = {
+        ...draft,
+        submittingProject: null,
+        pendingGeneration: created.id,
+      };
+      genState = { ...genState, jobId: created.id };
+      monitoredJobs.push(created.id);
+    }
+    triggerRecovery();
+    assert.equal(
+      tracker.hasClaimed("generation:draft-active-1:job-active-77"),
+      false,
+    );
+
+    submitting = false;
+    if (genAbort === submitCtrl) genAbort = null;
+    return { ...duringPending, monitoredJobs };
+  }
+
+  const successRun = await runActiveSubmissionFlow({
+    unmountWhilePending: false,
+  });
+  assert.equal(successRun.workspaceCalls, 0);
+  assert.equal(successRun.submitCalls, 1);
+  assert.equal(successRun.busy, true);
+  assert.equal(successRun.error, "");
+  assert.equal(successRun.controllerPreserved, true);
+  assert.equal(successRun.claimNotConsumed, true);
+  assert.deepEqual(successRun.monitoredJobs, ["job-active-77"]);
+
+  const unmountRun = await runActiveSubmissionFlow({
+    unmountWhilePending: true,
+  });
+  assert.equal(unmountRun.workspaceCalls, 0);
+  assert.equal(unmountRun.controllerPreserved, true);
+  assert.equal(unmountRun.originalSignalAborted, true);
+  assert.deepEqual(unmountRun.monitoredJobs, []);
+
+  // Fresh active scan & detection also skip competing recovery without consuming claims
+  const detTracker = createPendingRecoveryTracker();
+  let analyzeDispatches = 0;
+  const activeScanDraft = {
+    id: "draft-scan-active",
+    pendingDetection: null,
+    pendingScan: [],
+    pendingGeneration: null,
+    submittingProject: null,
+  };
+  dispatchPendingRecovery({
+    tracker: detTracker,
+    snapshot: fullSnap,
+    draft: activeScanDraft,
+    checking: false,
+    activeDetection: true,
+    activeGeneration: false,
+    onAnalyze: () => {
+      analyzeDispatches += 1;
+    },
+  });
+  assert.equal(analyzeDispatches, 0);
+  assert.equal(detTracker.hasClaimed("scan:draft-scan-active:[]"), false);
+});
+
+test("Reopened ambiguous, missing, and unique submissions defer until compatible and resume only a unique match", async () => {
+  const slimSnap = await loadStudioStatus({
+    fetchHealth: async () => ({ data: SLIM_HEALTH }),
+    fetchCapabilities: async () => {
+      throw new Error("forbidden");
+    },
+  });
+  const fullSnap = await loadStudioStatus({
+    fetchHealth: async () => ({
+      data: { ...FULL_LOCAL_HEALTH, replacement_available: true, ai_available: true },
+    }),
+    fetchCapabilities: async () => ({
+      data: { ...FULL_CAPABILITIES, replacement_available: true },
+    }),
+  });
+
+  const tracker = createPendingRecoveryTracker();
+  let workspaceJobs = [];
+  let workspaceCalls = 0;
+  let createPostCalls = 0;
+  const resumedJobs = [];
+  let recovering = false;
+  let genAbort = null;
+  let genState = { busy: false, error: "" };
+  const reopenedDraft = {
+    id: "draft-reopen-1",
+    pendingDetection: null,
+    pendingScan: null,
+    pendingGeneration: null,
+    submittingProject: "proj-reopen-55",
+  };
+
+  const recoverOnce = () =>
+    runStudioSubmissionRecovery({
+      projectId: reopenedDraft.submittingProject,
+      draftId: reopenedDraft.id,
+      getLiveState: () => ({
+        snapshot: fullSnap,
+        checking: false,
+        mounted: true,
+        draftId: reopenedDraft.id,
+        submitting: false,
+        recovering,
+        genBusy: genState.busy,
+      }),
+      setRecovering: (v) => {
+        recovering = v;
+      },
+      setAbortController: (c) => {
+        genAbort = c;
+      },
+      getAbortController: () => genAbort,
+      fetchWorkspace: async () => {
+        workspaceCalls += 1;
+        return { data: { jobs: workspaceJobs } };
+      },
+      onStart: () => {
+        genState = { busy: true, error: "" };
+      },
+      onResumeJob: async (jobId) => {
+        resumedJobs.push(jobId);
+      },
+      onUnconfirmed: () => {
+        genState = {
+          busy: false,
+          error: "Submission unconfirmed. Check Processing and reconnect.",
+        };
+      },
+    });
+
+  // 1. Slim mode defers without /workspace lookup or claim consumption
+  assert.deepEqual(
+    dispatchPendingRecovery({
+      tracker,
+      snapshot: slimSnap,
+      draft: reopenedDraft,
+      checking: false,
+      onRecoverSubmission: recoverOnce,
+    }),
+    [],
+  );
+  assert.equal(workspaceCalls, 0);
+
+  // 2. Valid full backend with 0 matching jobs performs 1 lookup, preserves checkpoint, never resubmits
+  const pendingPromises = [];
+  dispatchPendingRecovery({
+    tracker,
+    snapshot: fullSnap,
+    draft: reopenedDraft,
+    checking: false,
+    onRecoverSubmission: () => {
+      pendingPromises.push(recoverOnce());
+    },
+  });
+  const missingResult = (await Promise.all(pendingPromises))[0];
+  assert.equal(missingResult.status, "missing");
+  assert.equal(workspaceCalls, 1);
+  assert.equal(createPostCalls, 0);
+  assert.equal(genState.busy, false);
+  assert.match(genState.error, /Submission unconfirmed/);
+  assert.equal(reopenedDraft.submittingProject, "proj-reopen-55");
+  assert.equal(genAbort, null);
+
+  // Rerender / reconnect does NOT automatically repeat the already-claimed lookup
+  assert.deepEqual(
+    dispatchPendingRecovery({
+      tracker,
+      snapshot: fullSnap,
+      draft: reopenedDraft,
+      checking: false,
+      onRecoverSubmission: recoverOnce,
+    }),
+    [],
+  );
+  assert.equal(workspaceCalls, 1);
+
+  // 3. Manual retry with 2 ambiguous matches preserves checkpoint and refuses to resume
+  workspaceJobs = [
+    { kind: "jobs", id: "job-dup-1", project_id: "proj-reopen-55" },
+    { kind: "jobs", id: "job-dup-2", project_id: "proj-reopen-55" },
+  ];
+  const ambigResult = await recoverOnce();
+  assert.equal(ambigResult.status, "ambiguous");
+  assert.equal(ambigResult.matchCount, 2);
+  assert.equal(resumedJobs.length, 0);
+  assert.equal(reopenedDraft.submittingProject, "proj-reopen-55");
+
+  // 4. Manual retry with 1 unique match resumes that exact job cleanly
+  workspaceJobs = [
+    { kind: "jobs", id: "job-unique-7", project_id: "proj-reopen-55" },
+  ];
+  const resumedResult = await recoverOnce();
+  assert.equal(resumedResult.status, "resumed");
+  assert.equal(resumedResult.jobId, "job-unique-7");
+  assert.deepEqual(resumedJobs, ["job-unique-7"]);
+  assert.equal(createPostCalls, 0);
+});
+
+test("Late recovery completion is ignored after unmount or draft switch while switched draft remains independently eligible", async () => {
+  const fullSnap = await loadStudioStatus({
+    fetchHealth: async () => ({
+      data: { ...FULL_LOCAL_HEALTH, replacement_available: true, ai_available: true },
+    }),
+    fetchCapabilities: async () => ({
+      data: { ...FULL_CAPABILITIES, replacement_available: true },
+    }),
+  });
+
+  // Case A: Draft switch while /workspace lookup is in-flight
+  const wsDeferred = deferred();
+  let currentDraftId = "draft-A";
+  let mounted = true;
+  let recovering = false;
+  let genAbort = null;
+  const resumed = [];
+  let unconfirmedCalls = 0;
+
+  const recoveryPromise = runStudioSubmissionRecovery({
+    projectId: "proj-A",
+    draftId: "draft-A",
+    getLiveState: () => ({
+      snapshot: fullSnap,
+      checking: false,
+      mounted,
+      draftId: currentDraftId,
+      submitting: false,
+      recovering,
+      genBusy: false,
+    }),
+    setRecovering: (v) => {
+      recovering = v;
+    },
+    setAbortController: (c) => {
+      genAbort = c;
+    },
+    getAbortController: () => genAbort,
+    fetchWorkspace: () => wsDeferred.promise,
+    onResumeJob: async (id) => {
+      resumed.push(id);
+    },
+    onUnconfirmed: () => {
+      unconfirmedCalls += 1;
+    },
+  });
+
+  // User switches to draft-B before draft-A's lookup resolves
+  currentDraftId = "draft-B";
+  wsDeferred.resolve({
+    data: { jobs: [{ kind: "jobs", id: "job-A-late", project_id: "proj-A" }] },
+  });
+  const switchRes = await recoveryPromise;
+  assert.equal(switchRes.status, "aborted");
+  assert.deepEqual(resumed, []);
+  assert.equal(unconfirmedCalls, 0);
+  assert.equal(recovering, false);
+  assert.equal(genAbort, null);
+
+  // Draft-B is independently eligible to recover its own pending job
+  const tracker = createPendingRecoveryTracker();
+  const draftB = {
+    id: "draft-B",
+    pendingDetection: null,
+    pendingScan: null,
+    pendingGeneration: "job-B-9",
+    submittingProject: null,
+  };
+  const bActions = tracker.claim(fullSnap, draftB, { checking: false });
+  assert.equal(bActions.length, 1);
+  assert.equal(bActions[0].kind, "generation");
+  assert.equal(bActions[0].resumeId, "job-B-9");
+
+  // Case B: Unmount aborts in-flight recovery and ignores late rejection/resolution
+  const unmountDeferred = deferred();
+  mounted = true;
+  currentDraftId = "draft-C";
+  const unmountPromise = runStudioSubmissionRecovery({
+    projectId: "proj-C",
+    draftId: "draft-C",
+    getLiveState: () => ({
+      snapshot: fullSnap,
+      checking: false,
+      mounted,
+      draftId: currentDraftId,
+      submitting: false,
+      recovering,
+      genBusy: false,
+    }),
+    setRecovering: (v) => {
+      recovering = v;
+    },
+    setAbortController: (c) => {
+      genAbort = c;
+    },
+    getAbortController: () => genAbort,
+    fetchWorkspace: () => unmountDeferred.promise,
+    onResumeJob: async (id) => {
+      resumed.push(id);
+    },
+    onUnconfirmed: () => {
+      unconfirmedCalls += 1;
+    },
+  });
+  const activeCtrl = genAbort;
+  assert.ok(activeCtrl instanceof AbortController);
+  mounted = false;
+  activeCtrl.abort();
+  unmountDeferred.resolve({
+    data: { jobs: [{ kind: "jobs", id: "job-C-late", project_id: "proj-C" }] },
+  });
+  const unmountRes = await unmountPromise;
+  assert.equal(unmountRes.status, "aborted");
+  assert.equal(activeCtrl.signal.aborted, true);
+  assert.deepEqual(resumed, []);
+  assert.equal(unconfirmedCalls, 0);
 });

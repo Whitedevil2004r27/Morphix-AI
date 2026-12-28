@@ -1160,57 +1160,70 @@ export function buildStudioStatusViewModel(
 
 /**
  * Defers automatic pending-job recovery until a compatible full backend is
- * confirmed and ensures each pending operation is claimed at most once across
- * rerenders or reconnects without replaying unconfirmed POSTs.
+ * confirmed, skips operations actively owned by an in-flight request BEFORE
+ * consuming a claim, and ensures each restored pending operation is claimed
+ * at most once across rerenders or reconnects without replaying unconfirmed POSTs.
  */
 export function createPendingRecoveryTracker() {
   const claimed = new Set();
 
   return {
-    claim(snapshot, draft, { checking = false } = {}) {
+    claim(
+      snapshot,
+      draft,
+      {
+        checking = false,
+        activeDetection = false,
+        activeGeneration = false,
+      } = {},
+    ) {
       if (!draft || !canRunStudioProcessing(snapshot, { checking })) {
         return [];
       }
       const draftKey = draft.id || "active";
       const actions = [];
 
-      if (draft.pendingDetection) {
-        const key = `detection:${draftKey}:${draft.pendingDetection}`;
-        if (!claimed.has(key)) {
-          claimed.add(key);
-          actions.push({
-            kind: "detection",
-            key,
-            resumeId: draft.pendingDetection,
-          });
-        }
-      } else if (draft.pendingScan) {
-        const key = `scan:${draftKey}:${JSON.stringify(draft.pendingScan)}`;
-        if (!claimed.has(key)) {
-          claimed.add(key);
-          actions.push({ kind: "scan", key, resumeId: null });
+      if (!activeDetection) {
+        if (draft.pendingDetection) {
+          const key = `detection:${draftKey}:${draft.pendingDetection}`;
+          if (!claimed.has(key)) {
+            claimed.add(key);
+            actions.push({
+              kind: "detection",
+              key,
+              resumeId: draft.pendingDetection,
+            });
+          }
+        } else if (draft.pendingScan) {
+          const key = `scan:${draftKey}:${JSON.stringify(draft.pendingScan)}`;
+          if (!claimed.has(key)) {
+            claimed.add(key);
+            actions.push({ kind: "scan", key, resumeId: null });
+          }
         }
       }
 
-      if (draft.pendingGeneration) {
-        const key = `generation:${draftKey}:${draft.pendingGeneration}`;
-        if (!claimed.has(key)) {
-          claimed.add(key);
-          actions.push({
-            kind: "generation",
-            key,
-            resumeId: draft.pendingGeneration,
-          });
-        }
-      } else if (draft.submittingProject) {
-        const key = `submission:${draftKey}:${draft.submittingProject}`;
-        if (!claimed.has(key)) {
-          claimed.add(key);
-          actions.push({
-            kind: "submission",
-            key,
-            projectId: draft.submittingProject,
-          });
+      if (!activeGeneration) {
+        if (draft.pendingGeneration) {
+          const key = `generation:${draftKey}:${draft.pendingGeneration}`;
+          if (!claimed.has(key)) {
+            claimed.add(key);
+            actions.push({
+              kind: "generation",
+              key,
+              resumeId: draft.pendingGeneration,
+            });
+          }
+        } else if (draft.submittingProject) {
+          const key = `submission:${draftKey}:${draft.submittingProject}`;
+          if (!claimed.has(key)) {
+            claimed.add(key);
+            actions.push({
+              kind: "submission",
+              key,
+              projectId: draft.submittingProject,
+            });
+          }
         }
       }
 
@@ -1220,4 +1233,118 @@ export function createPendingRecoveryTracker() {
       return claimed.has(key);
     },
   };
+}
+
+/**
+ * Evaluates active operation ownership before claiming restored pending work
+ * and dispatches only unclaimed restored operations.
+ */
+export function dispatchPendingRecovery({
+  tracker,
+  snapshot,
+  draft,
+  checking = false,
+  activeDetection = false,
+  activeGeneration = false,
+  onAnalyze,
+  onGenerate,
+  onRecoverSubmission,
+}) {
+  const actions = tracker.claim(snapshot, draft, {
+    checking,
+    activeDetection,
+    activeGeneration,
+  });
+  for (const act of actions) {
+    if ((act.kind === "detection" || act.kind === "scan") && onAnalyze) {
+      onAnalyze(act.resumeId);
+    } else if (act.kind === "generation" && onGenerate) {
+      onGenerate(act.resumeId);
+    } else if (act.kind === "submission" && onRecoverSubmission) {
+      onRecoverSubmission();
+    }
+  }
+  return actions;
+}
+
+/**
+ * Recovers a restored ambiguous generation submission via GET /workspace
+ * without replacing an active generation/recovery AbortController or updating
+ * state after unmount or draft switch. Resumes only a unique matching job.
+ */
+export async function runStudioSubmissionRecovery({
+  projectId,
+  draftId,
+  getLiveState,
+  setRecovering,
+  setAbortController,
+  getAbortController,
+  fetchWorkspace,
+  onStart,
+  onResumeJob,
+  onUnconfirmed,
+  onBlocked,
+}) {
+  const live = getLiveState();
+  if (!live || live.mounted === false) return { status: "unmounted" };
+  if (!canRunStudioProcessing(live.snapshot, { checking: live.checking })) {
+    if (typeof onBlocked === "function") onBlocked(live.snapshot);
+    return { status: "blocked" };
+  }
+  if (
+    !projectId ||
+    live.submitting ||
+    live.recovering ||
+    live.genBusy ||
+    getAbortController()
+  ) {
+    return { status: "active_operation" };
+  }
+
+  const ctrl = new AbortController();
+  setRecovering(true);
+  setAbortController(ctrl);
+  if (typeof onStart === "function") onStart();
+
+  const stillCurrent = () => {
+    const cur = getLiveState();
+    return Boolean(
+      !ctrl.signal.aborted &&
+        cur &&
+        cur.mounted !== false &&
+        cur.draftId === draftId,
+    );
+  };
+
+  let matchedJobId = null;
+  try {
+    const { data } = await fetchWorkspace(ctrl.signal);
+    if (!stillCurrent()) return { status: "aborted" };
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    const matches = jobs.filter(
+      (j) => j.kind === "jobs" && j.project_id === projectId,
+    );
+    if (matches.length !== 1 || !matches[0]?.id) {
+      if (typeof onUnconfirmed === "function") onUnconfirmed();
+      return {
+        status: matches.length === 0 ? "missing" : "ambiguous",
+        matchCount: matches.length,
+      };
+    }
+    matchedJobId = matches[0].id;
+  } catch {
+    if (stillCurrent() && typeof onUnconfirmed === "function") {
+      onUnconfirmed();
+    }
+    return { status: ctrl.signal.aborted ? "aborted" : "error" };
+  } finally {
+    setRecovering(false);
+    if (getAbortController() === ctrl) {
+      setAbortController(null);
+    }
+  }
+
+  if (!stillCurrent()) return { status: "aborted" };
+  await onResumeJob(matchedJobId);
+  return { status: "resumed", jobId: matchedJobId };
 }
