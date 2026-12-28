@@ -9,74 +9,135 @@ import {
   restore,
   snapshot,
 } from "./api/projects";
+import {
+  buildCopyActionViewModel,
+  buildServerCopiesViewModel,
+  canRunServerCopyWrite,
+  createRequestGuard,
+  guardLiveServerCopyAction,
+  loadCopyActionStatus,
+  loadServerCopiesSnapshot,
+} from "./serverStatus";
 
-export function CopyAction({ p, modal, done }) {
-  const [info, set] = useState(null),
-    [status, state] = useState("Checking local API…"),
+export function CopyAction({ p, modal, done, api, initialSnapshot }) {
+  const [statusSnap, setStatusSnap] = useState(() =>
+      initialSnapshot === undefined ? null : initialSnapshot,
+    ),
+    [checking, setChecking] = useState(initialSnapshot === undefined),
+    [actionStatus, setActionStatus] = useState(""),
     [busy, wait] = useState(false),
-    [saved, finish] = useState(false);
-  const controller = useRef();
+    [saved, finish] = useState(false),
+    [revision, setRevision] = useState(0);
+  const controller = useRef(null);
+  const guardRef = useRef(null);
+  if (!guardRef.current) guardRef.current = createRequestGuard();
+  const liveRef = useRef({
+    snapshot: statusSnap,
+    checking,
+    busy,
+    saved,
+    mounted: true,
+  });
+  liveRef.current.snapshot = statusSnap;
+  liveRef.current.checking = checking;
+  liveRef.current.busy = busy;
+  liveRef.current.saved = saved;
+
   useEffect(() => {
-    const signal = AbortSignal.timeout(5000);
-    health(signal)
-      .then((r) => {
-        set(r.data);
-        state("");
-      })
-      .catch(() => state("Local API offline. Browser drafts still work."));
-    return () => controller.current?.abort();
-  }, []);
+    if (initialSnapshot !== undefined && revision === 0) return undefined;
+    const req = guardRef.current.next();
+    setChecking(true);
+    loadCopyActionStatus({
+      signal: req.signal,
+      fetchHealth: api?.health || health,
+    }).then((next) => {
+      if (!req.isCurrent() || next.aborted) return;
+      setStatusSnap(next);
+      setChecking(false);
+    });
+    return () => guardRef.current.cancel();
+  }, [revision]);
+
+  useEffect(
+    () => () => {
+      liveRef.current.mounted = false;
+      controller.current?.abort();
+    },
+    [],
+  );
+
+  const vm = buildCopyActionViewModel(statusSnap, {
+    checking,
+    busy,
+    saved,
+    actionStatus,
+  });
+  const snapshotFn = api?.snapshot || snapshot;
+
   async function save() {
-    controller.current = new AbortController();
+    const live = liveRef.current;
+    if (
+      !live.mounted ||
+      live.busy ||
+      live.saved ||
+      !canRunServerCopyWrite(live.snapshot, { checking: live.checking })
+    ) {
+      return;
+    }
+    const ctrl = new AbortController();
+    controller.current = ctrl;
     wait(true);
-    state("Saving authorized media and settings…");
+    setActionStatus("Saving authorized media and settings…");
     try {
-      await snapshot(p, controller.current.signal);
+      await snapshotFn(p, ctrl.signal);
+      if (!liveRef.current.mounted) return;
       finish(true);
-      state("Copy saved. Open or delete it in Settings.");
+      setActionStatus("Copy saved. Open or delete it in Settings.");
     } catch (e) {
-      state(
-        controller.current.signal.aborted
-          ? "Save cancelled. Check Settings for any completed copy."
-          : e.message,
-      );
+      if (liveRef.current.mounted) {
+        setActionStatus(
+          ctrl.signal.aborted
+            ? "Save cancelled. Check Settings for any completed copy."
+            : e.message,
+        );
+      }
     } finally {
-      wait(false);
+      if (controller.current === ctrl) controller.current = null;
+      if (liveRef.current.mounted) wait(false);
     }
   }
+
   const generated = Boolean(p.generatedJob?.state === "completed");
   return (
     <div className="progress">
-      <div className="eyebrow">
-        {info?.replacement_available
-          ? "Local AI engine online"
-          : info?.detection_available
-            ? "Detection online · Replacement offline"
-            : "AI engine offline"}
-      </div>
+      <div className="eyebrow">{vm.eyebrow}</div>
       <h3>Save local server copy</h3>
-      <p>
-        {info?.replacement_available
-          ? "Use Generate Video in the Studio to render an AI preview, or save a separate copy of your project and media to the local API below."
-          : info?.detection_available
-            ? "Video analysis, face detection, tracking, and portrait validation run locally. AI face replacement requires verified replacement models."
-            : "These stages are planned. Local API is currently offline."}
-      </p>
-      {info && !saved && (
+      <p>{vm.description}</p>
+      {vm.showSnapshotNote && (
         <p>
           This saves a server project snapshot and shares uploaded files. Their
           existing expiry stays in effect. Delete snapshots in My Projects.
         </p>
       )}
-      <p role="status">{status}</p>
+      <p role="status">{vm.statusText}</p>
       <div className="row">
         {!saved && (
           <button
             className="primary"
-            disabled={!info}
+            disabled={!busy && !vm.canSave}
             onClick={busy ? () => controller.current?.abort() : save}
           >
             {busy ? "Cancel save" : "Save to local server"}
+          </button>
+        )}
+        {vm.canRetry && (
+          <button
+            onClick={() => {
+              setActionStatus("");
+              setRevision((v) => v + 1);
+            }}
+          >
+            Retry check
           </button>
         )}
         <button
@@ -92,94 +153,187 @@ export function CopyAction({ p, modal, done }) {
     </div>
   );
 }
-export function ServerCopies({ edit, modal }) {
-  const [items, list] = useState([]),
-    [status, state] = useState("Checking local API…"),
+
+export function ServerCopies({ edit, modal, api, initialSnapshot }) {
+  const [statusSnap, setStatusSnap] = useState(() =>
+      initialSnapshot === undefined ? null : initialSnapshot,
+    ),
+    [checking, setChecking] = useState(initialSnapshot === undefined),
+    [actionStatus, setActionStatus] = useState(""),
     [offset, page] = useState(0),
-    [working, busy] = useState(false);
-  const control = useRef();
+    [working, busy] = useState(false),
+    [revision, setRevision] = useState(0);
+  const control = useRef(null);
+  const guardRef = useRef(null);
+  if (!guardRef.current) guardRef.current = createRequestGuard();
+  const liveRef = useRef({
+    snapshot: statusSnap,
+    checking,
+    working,
+    mounted: true,
+  });
+  liveRef.current.snapshot = statusSnap;
+  liveRef.current.checking = checking;
+  liveRef.current.working = working;
+
   useEffect(() => {
-    const c = new AbortController();
-    listProjects(c.signal, offset)
-      .then((r) => {
-        list(r.data);
-        state(r.data.length ? "" : "No server copies on this page.");
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) state(e.message);
-      });
-    return () => {
-      c.abort();
+    if (initialSnapshot !== undefined && revision === 0 && offset === 0) {
+      return undefined;
+    }
+    const req = guardRef.current.next();
+    setChecking(true);
+    loadServerCopiesSnapshot({
+      offset,
+      signal: req.signal,
+      fetchHealth: api?.health || health,
+      fetchProjects: api?.listProjects || listProjects,
+    }).then((next) => {
+      if (!req.isCurrent() || next.aborted) return;
+      setStatusSnap(next);
+      setChecking(false);
+    });
+    return () => guardRef.current.cancel();
+  }, [offset, revision]);
+
+  useEffect(
+    () => () => {
+      liveRef.current.mounted = false;
       control.current?.abort();
-    };
-  }, [offset]);
-  async function act(item, remove) {
+    },
+    [],
+  );
+
+  const vm = buildServerCopiesViewModel(statusSnap, {
+    checking,
+    working,
+    offset,
+    actionStatus,
+  });
+  const deleteProjectFn = api?.deleteProject || deleteProject;
+  const restoreFn = api?.restore || restore;
+  const getProjectFn = api?.getProject || getProject;
+  const createProjectFn = api?.createProject || createProject;
+  const patchProjectFn = api?.patchProject || patchProject;
+
+  function updateItems(updater) {
+    setStatusSnap((prev) =>
+      prev && prev.status === "full"
+        ? { ...prev, items: updater(prev.items || []) }
+        : prev,
+    );
+  }
+
+  function handleStaleDialog() {
     modal(null);
-    const c = new AbortController();
-    control.current = c;
-    busy(true);
-    state(remove ? "Deleting…" : "Loading media…");
-    try {
-      if (remove) {
-        await deleteProject(item.id, c.signal);
-        list((a) => a.filter((i) => i.id !== item.id));
-        state("Server copy deleted.");
-      } else edit(await restore(item.id, c.signal));
-    } catch (e) {
-      state(
-        c.signal.aborted
-          ? "Request cancelled. Refresh to confirm the saved state."
-          : e.message,
+    if (liveRef.current.mounted) {
+      setActionStatus(
+        "Server copy action cancelled because backend status changed.",
       );
-    } finally {
-      busy(false);
     }
   }
+
+  const act = guardLiveServerCopyAction(
+    () => liveRef.current,
+    async (item, remove) => {
+      modal(null);
+      const c = new AbortController();
+      control.current = c;
+      busy(true);
+      setActionStatus(remove ? "Deleting…" : "Loading media…");
+      try {
+        if (remove) {
+          await deleteProjectFn(item.id, c.signal);
+          if (!liveRef.current.mounted) return;
+          updateItems((a) => a.filter((i) => i.id !== item.id));
+          setActionStatus("Server copy deleted.");
+        } else {
+          const restored = await restoreFn(item.id, c.signal);
+          if (liveRef.current.mounted) edit(restored);
+        }
+      } catch (e) {
+        if (liveRef.current.mounted) {
+          setActionStatus(
+            c.signal.aborted
+              ? "Request cancelled. Refresh to confirm the saved state."
+              : e.message,
+          );
+        }
+      } finally {
+        if (control.current === c) control.current = null;
+        if (liveRef.current.mounted) busy(false);
+      }
+    },
+    handleStaleDialog,
+  );
+
   function manage(item, duplicate) {
+    const live = liveRef.current;
+    if (
+      !live.mounted ||
+      live.working ||
+      !canRunServerCopyWrite(live.snapshot, { checking: live.checking })
+    ) {
+      return;
+    }
+    const submitEdit = guardLiveServerCopyAction(
+      () => liveRef.current,
+      async (name, permission) => {
+        const c = new AbortController();
+        control.current = c;
+        modal(null);
+        busy(true);
+        try {
+          if (duplicate) {
+            const {
+              data: { video_id, assignments, start, end, settings, output },
+            } = await getProjectFn(item.id, c.signal);
+            const { data } = await createProjectFn(
+              {
+                name,
+                video_id,
+                assignments,
+                start,
+                end,
+                settings,
+                output,
+                consent: permission === true,
+              },
+              c.signal,
+            );
+            if (!liveRef.current.mounted) return;
+            updateItems((prev) => [data, ...prev]);
+          } else {
+            const { data } = await patchProjectFn(item.id, { name }, c.signal);
+            if (!liveRef.current.mounted) return;
+            updateItems((prev) => [
+              data,
+              ...prev.filter((x) => x.id !== item.id),
+            ]);
+          }
+          setActionStatus(
+            duplicate
+              ? "Snapshot duplicated. Uploaded media is shared."
+              : "Snapshot renamed.",
+          );
+        } catch (err) {
+          if (!c.signal.aborted && liveRef.current.mounted) {
+            setActionStatus(err.message);
+          }
+        } finally {
+          if (control.current === c) control.current = null;
+          if (liveRef.current.mounted) busy(false);
+        }
+      },
+      handleStaleDialog,
+    );
     modal(
       <form
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
           const name = e.currentTarget.elements.name.value.trim();
           if (!name) return;
           const permission = e.currentTarget.elements.authorized?.checked;
-          const c = new AbortController();
-          control.current = c;
-          modal(null);
-          busy(true);
-          try {
-            if (duplicate) {
-              const {
-                data: { video_id, assignments, start, end, settings, output },
-              } = await getProject(item.id, c.signal);
-              const { data } = await createProject(
-                {
-                  name,
-                  video_id,
-                  assignments,
-                  start,
-                  end,
-                  settings,
-                  output,
-                  consent: permission === true,
-                },
-                c.signal,
-              );
-              list((prev) => [data, ...prev]);
-            } else {
-              const { data } = await patchProject(item.id, { name }, c.signal);
-              list((prev) => [data, ...prev.filter((x) => x.id !== item.id)]);
-            }
-            state(
-              duplicate
-                ? "Snapshot duplicated. Uploaded media is shared."
-                : "Snapshot renamed.",
-            );
-          } catch (err) {
-            if (!c.signal.aborted) state(err.message);
-          } finally {
-            busy(false);
-          }
+          submitEdit(name, permission);
         }}
       >
         <h3>{duplicate ? "Duplicate" : "Rename"} server project</h3>
@@ -207,7 +361,16 @@ export function ServerCopies({ edit, modal }) {
       </form>,
     );
   }
+
   function confirm(item, remove) {
+    const live = liveRef.current;
+    if (
+      !live.mounted ||
+      live.working ||
+      !canRunServerCopyWrite(live.snapshot, { checking: live.checking })
+    ) {
+      return;
+    }
     modal(
       <div className="confirm">
         <h3>
@@ -227,6 +390,7 @@ export function ServerCopies({ edit, modal }) {
       </div>,
     );
   }
+
   return (
     <section>
       <h3>Local server copies</h3>
@@ -234,11 +398,21 @@ export function ServerCopies({ edit, modal }) {
         Server project snapshots share uploaded files. Browser drafts and server
         copies are managed separately.
       </p>
-      <p role="status">{status}</p>
+      <p role={vm.isError ? "alert" : "status"}>{vm.statusText}</p>
+      {vm.canRetry && (
+        <button
+          onClick={() => {
+            setActionStatus("");
+            setRevision((v) => v + 1);
+          }}
+        >
+          Retry
+        </button>
+      )}
       {working && (
         <button onClick={() => control.current?.abort()}>Cancel request</button>
       )}
-      {items.map((item) => (
+      {vm.items.map((item) => (
         <section
           className="spread"
           key={item.id}
@@ -251,33 +425,63 @@ export function ServerCopies({ edit, modal }) {
           </span>
           <div className="row">
             <button
-              disabled={working || !item.video_id}
+              disabled={!vm.canInteract || !item.video_id}
               onClick={() => confirm(item, false)}
             >
               Open
             </button>
-            <button disabled={working} onClick={() => manage(item, false)}>
+            <button
+              disabled={!vm.canInteract}
+              onClick={() => manage(item, false)}
+            >
               Rename
             </button>
             <button
-              disabled={working || !item.video_id}
+              disabled={!vm.canInteract || !item.video_id}
               onClick={() => manage(item, true)}
             >
               Duplicate
             </button>
-            <button disabled={working} onClick={() => confirm(item, true)}>
+            <button
+              disabled={!vm.canInteract}
+              onClick={() => confirm(item, true)}
+            >
               Delete
             </button>
           </div>
         </section>
       ))}
-      {offset > 0 && (
-        <button disabled={working} onClick={() => page(offset - 25)}>
+      {vm.showPrevious && (
+        <button
+          disabled={!vm.canInteract}
+          onClick={() => {
+            const live = liveRef.current;
+            if (
+              live.mounted &&
+              !live.working &&
+              canRunServerCopyWrite(live.snapshot, { checking: live.checking })
+            ) {
+              page(Math.max(0, offset - 25));
+            }
+          }}
+        >
           Previous
         </button>
       )}
-      {items.length === 25 && (
-        <button disabled={working} onClick={() => page(offset + 25)}>
+      {vm.showNext && (
+        <button
+          disabled={!vm.canInteract}
+          onClick={() => {
+            const live = liveRef.current;
+            if (
+              live.mounted &&
+              !live.working &&
+              canRunServerCopyWrite(live.snapshot, { checking: live.checking })
+            ) {
+              page(offset + 25);
+            }
+          }}
+        >
           Next
         </button>
       )}

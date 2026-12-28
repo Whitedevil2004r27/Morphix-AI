@@ -14,8 +14,16 @@ import {
   formatLiveProgress,
   formatStage,
 } from "./processingTelemetry";
+import {
+  buildDiagnosticsViewModel,
+  canRunAbuseReport,
+  canRunWorkspaceWrite,
+  createRequestGuard,
+  executeSessionRevocation,
+  hasStoredIssuedSession,
+  loadDiagnosticsSnapshot,
+} from "./serverStatus";
 
-const gb = (n) => (n / 1073741824).toFixed(2) + " GiB";
 const active = (x) =>
   ![
     "completed",
@@ -279,38 +287,74 @@ function saveDiagnostics(s) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
-export function Diagnostics() {
-  const [state, set] = useState(null),
+export function Diagnostics({ api, initialSnapshot } = {}) {
+  const [snapshot, setSnapshot] = useState(() =>
+      initialSnapshot === undefined ? null : initialSnapshot,
+    ),
+    [checking, setChecking] = useState(initialSnapshot === undefined),
     [defaults, change] = useState(preferences),
     [message, tell] = useState(""),
     [revision, refresh] = useState(0);
+  const guardRef = useRef(null);
+  if (!guardRef.current) guardRef.current = createRequestGuard();
+  const readHasIssuedSession = () =>
+    api?.hasIssuedSession
+      ? Boolean(api.hasIssuedSession())
+      : hasStoredIssuedSession();
+  const hasIssuedSession = readHasIssuedSession();
+  const liveRef = useRef({
+    snapshot,
+    checking,
+    activeJobs: 0,
+    mounted: true,
+  });
+
   useEffect(() => {
-    const ctrl = new AbortController();
-    const s = ctrl.signal;
-    Promise.all([
-      health(s),
-      capabilities(s).catch(() => ({ data: null })),
-      request("/workspace", { signal: s }),
-    ])
-      .then(([a, b, c]) =>
-        set({
-          ...(b.data || {}),
-          ...a.data,
-          ...c.data,
-          capabilities_restricted: !b.data,
-        }),
-      )
-      .catch((e) => {
-        if (!s.aborted) {
-          set(null);
-          tell(e.message);
-        }
-      });
-    return () => ctrl.abort();
+    if (initialSnapshot !== undefined && revision === 0) return undefined;
+    const req = guardRef.current.next();
+    setChecking(true);
+    loadDiagnosticsSnapshot({
+      signal: req.signal,
+      fetchHealth: api?.health || health,
+      fetchCapabilities: api?.capabilities || capabilities,
+      fetchWorkspace:
+        api?.fetchWorkspace || ((s) => request("/workspace", { signal: s })),
+    }).then((next) => {
+      if (!req.isCurrent() || next.aborted) return;
+      setSnapshot(next);
+      setChecking(false);
+    });
+    return () => guardRef.current.cancel();
   }, [revision]);
+
+  useEffect(
+    () => () => {
+      liveRef.current.mounted = false;
+    },
+    [],
+  );
+
+  const vm = buildDiagnosticsViewModel(snapshot, {
+    checking,
+    hasIssuedSession,
+  });
+  liveRef.current.snapshot = snapshot;
+  liveRef.current.checking = checking;
+  liveRef.current.activeJobs = vm.activeJobs;
+  const reqFn = api?.request || request;
+  const revokeFn = api?.revokeAnonymousSession || revokeAnonymousSession;
+  const createSessionFn = api?.createAnonymousSession || createAnonymousSession;
+  const reportFn = api?.submitAbuseReport || submitAbuseReport;
+  const resetDraftsFn = api?.resetDrafts || resetDrafts;
+
   async function action(path, method, body) {
+    const live = liveRef.current;
+    if (!live.mounted || !canRunWorkspaceWrite(live.snapshot, { checking: live.checking })) {
+      return;
+    }
     try {
-      await request(path, { method, body });
+      await reqFn(path, { method, body });
+      if (!liveRef.current.mounted) return;
       tell(
         body
           ? "Retention saved for future uploads."
@@ -318,20 +362,27 @@ export function Diagnostics() {
       );
       refresh((v) => v + 1);
     } catch (e) {
-      tell(e.message);
+      if (liveRef.current.mounted) tell(e.message);
     }
   }
+
+  const statusMessage =
+    message || (snapshot?.status === "offline" ? snapshot.error : "");
+  const showWorkspaceControls = Boolean(
+    snapshot?.status === "full" && snapshot?.workspace,
+  );
+  const showSessionControls = Boolean(
+    snapshot?.capability?.connected && snapshot?.capability?.supportsSessions,
+  );
+  const showReportControls = Boolean(
+    snapshot?.capability?.connected && snapshot?.capability?.supportsReports,
+  );
+
   return (
     <section className="diagnostics">
       <h3>Morphix AI v1.0.0 · Local Research Preview</h3>
-      <p>
-        Studio loaded ·{" "}
-        {state
-          ? "Backend connected"
-          : message
-            ? "Backend unavailable"
-            : "Checking backend…"}
-      </p>
+      <p>Studio loaded · {vm.headline}</p>
+      {vm.summaryNote && <p>{vm.summaryNote}</p>}
       <button
         onClick={() => {
           tell("");
@@ -340,134 +391,26 @@ export function Diagnostics() {
       >
         Refresh diagnostics
       </button>
-      <p role="status">{message}</p>
-      {state && (
+      <p role="status">{statusMessage}</p>
+      {vm.partialErrorMessages.map((err) => (
+        <p key={err} role="alert">
+          {err}
+        </p>
+      ))}
+      {snapshot?.capability?.connected && (
         <>
           <dl>
-            {Object.entries({
-              Connection:
-                "Connected · API " +
-                state.version +
-                " · " +
-                (state.deployment_profile === "public"
-                  ? "Public profile"
-                  : "Local profile") +
-                " · DB " +
-                state.database,
-              "Service availability":
-                (state.ai_available
-                  ? "AI generation enabled"
-                  : "AI generation disabled (public release gate active)") +
-                " · Fair-use limits apply equally to all anonymous workspaces",
-              "Active jobs":
-                state.active_jobs +
-                (state.max_active_jobs
-                  ? " / " + state.max_active_jobs + " workspace limit"
-                  : ""),
-              "Release status":
-                state.public_release_eligible
-                  ? "Public model weights cleared"
-                  : "Local noncommercial research only · Public AI blocked (" +
-                    (state.public_blocked_models?.length || 3) +
-                    " weights uncleared)",
-              License:
-                "Free & open-source (Apache-2.0 application source); model weights licensed separately",
-              ...(state.capabilities_restricted
-                ? {
-                    Diagnostics:
-                      "Hardware and internal telemetry are hidden in public deployment mode",
-                  }
-                : {
-                    Sensors:
-                      "CPU temperature and per-process GPU memory unavailable",
-                    CPU: state.cpu,
-                    RAM:
-                      gb(state.ram_bytes) +
-                      " installed · " +
-                      gb(state.available_ram_bytes) +
-                      " available",
-                    GPU:
-                      (state.nvidia || [])
-                        .map(
-                          (g) =>
-                            g.name +
-                            " · " +
-                            g.used_mib +
-                            " / " +
-                            g.total_mib +
-                            " MiB device-wide",
-                        )
-                        .join(", ") || "Telemetry unavailable",
-                    Providers: (state.execution_providers || []).join(", "),
-                    "Runtime checks":
-                      "DirectML " +
-                      (state.dml_runtime_verified ? "verified" : "unavailable") +
-                      " · CUDA " +
-                      (state.cuda_runtime_verified ? "verified" : "unavailable"),
-                    Inference:
-                      (state.initialized
-                        ? "Loaded · " + state.loaded_provider
-                        : "Configured · " +
-                          state.active_execution_provider +
-                          " · waiting for initialization") +
-                      " · CPU fallback " +
-                      ((state.execution_providers || []).includes(
-                        "CPUExecutionProvider",
-                      )
-                        ? "available"
-                        : "unavailable"),
-                    ...(state.operational_metrics
-                      ? {
-                          "API telemetry":
-                            state.operational_metrics.requests_total +
-                            " req · " +
-                            state.operational_metrics.rate_limited_total +
-                            " rate-limited · p95 " +
-                            state.operational_metrics.latency_p95_ms +
-                            " ms",
-                        }
-                      : {}),
-                  }),
-              Models: state.capabilities_restricted
-                ? state.ai_available
-                  ? "Cleared models ready"
-                  : "Public AI models unavailable pending licensing clearance"
-                : ["Detection", "Landmark", "Replacement"]
-                    .map(
-                      (x) =>
-                        x +
-                        " " +
-                        (state[x.toLowerCase() + "_available"]
-                          ? "ready"
-                          : "missing"),
-                    )
-                    .join(" · "),
-              Storage:
-                (state.bytes / 1048576).toFixed(2) +
-                " MiB media, thumbnails and outputs" +
-                (state.storage_quota_bytes
-                  ? " (quota " + gb(state.storage_quota_bytes) + ")"
-                  : "") +
-                (state.disk_free_bytes != null
-                  ? " · " + gb(state.disk_free_bytes) + " free"
-                  : ""),
-              "Anonymous session":
-                "No account required · Private workspace isolated by 256-bit session key" +
-                (state.session_expires_at
-                  ? " · expires " +
-                    new Date(state.session_expires_at).toLocaleString()
-                  : ""),
-            }).map(([key, v]) => (
+            {vm.rows.map(([key, v]) => (
               <React.Fragment key={key}>
                 <dt>{key}</dt>
                 <dd>{v}</dd>
               </React.Fragment>
             ))}
           </dl>
-          {state.models && (
+          {vm.models && (
             <details>
               <summary>Model verification and licenses</summary>
-              {Object.values(state.models).map((m) => (
+              {Object.values(vm.models).map((m) => (
                 <p key={m.name}>
                   {m.name} · {m.verified ? "Verified" : "Missing or invalid"} ·{" "}
                   {m.license}
@@ -475,9 +418,9 @@ export function Diagnostics() {
               ))}
             </details>
           )}
-          {!state.capabilities_restricted && (
+          {vm.canDownloadDiagnostics && vm.downloadPayload && (
             <>
-              <button onClick={() => saveDiagnostics(state)}>
+              <button onClick={() => saveDiagnostics(vm.downloadPayload)}>
                 Download diagnostics
               </button>
               <p>
@@ -491,8 +434,8 @@ export function Diagnostics() {
             device: [
               "auto",
               "cpu",
-              ...(state.dml_runtime_verified ? ["dml"] : []),
-              ...(state.cuda_runtime_verified ? ["cuda"] : []),
+              ...(vm.dmlVerified ? ["dml"] : []),
+              ...(vm.cudaVerified ? ["cuda"] : []),
             ],
             preset: ["balanced", "fast", "high"],
             resolution: ["Original", "480p", "720p", "1080p"],
@@ -514,158 +457,211 @@ export function Diagnostics() {
               </select>
             </label>
           ))}
-          <form
-            key={state.hours}
-            onSubmit={(e) => {
-              e.preventDefault();
-              action("/workspace", "PUT", {
-                hours: Number(e.target.hours.value),
-              });
-            }}
-          >
-            <label>
-              Future upload retention in hours
-              <input
-                name="hours"
-                required
-                type="number"
-                defaultValue={state.hours}
-                min="1"
-                max={state.retention_limit}
-              />
-            </label>
-            <button>Save retention</button>
-          </form>
-          <button onClick={() => action("/workspace/cleanup", "POST")}>
-            Run scheduled cleanup now
-          </button>
-          <p>
-            Checks expired server media and temporary uploads older than one
-            hour. Browser drafts remain until deleted.
-          </p>
-          <details>
-            <summary>Anonymous workspace privacy &amp; session control</summary>
-            <p>
-              Morphix AI requires no login or account. Your browser holds a
-              random 256-bit workspace key that isolates your private projects,
-              uploads, previews, and exports from every other session. Clearing
-              browser storage removes access from this browser (without
-              extending cross-device recovery). Revoking the session below
-              permanently invalidates this key on the server.
-            </p>
-            <button
-              disabled={state.active_jobs > 0}
-              onClick={async () => {
-                if (
-                  window.prompt(
-                    "Type DELETE to revoke this anonymous session and erase its server projects and media.",
-                  ) !== "DELETE"
-                )
-                  return;
-                try {
-                  await revokeAnonymousSession({
-                    deleteData: true,
-                    confirm: "DELETE",
+          {showWorkspaceControls && (
+            <>
+              <form
+                key={vm.hours}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!canRunWorkspaceWrite(snapshot, { checking })) return;
+                  action("/workspace", "PUT", {
+                    hours: Number(e.target.hours.value),
                   });
-                  await resetDrafts().catch(() => {});
-                  await createAnonymousSession().catch(() => {});
-                  location.reload();
-                } catch (e) {
-                  tell(e.message);
+                }}
+              >
+                <label>
+                  Future upload retention in hours
+                  <input
+                    name="hours"
+                    required
+                    type="number"
+                    disabled={!vm.canManageWorkspace}
+                    defaultValue={vm.hours ?? 168}
+                    min="1"
+                    max={vm.retentionLimit ?? undefined}
+                  />
+                </label>
+                <button disabled={!vm.canManageWorkspace}>
+                  Save retention
+                </button>
+              </form>
+              <button
+                disabled={!vm.canManageWorkspace}
+                onClick={() => action("/workspace/cleanup", "POST")}
+              >
+                Run scheduled cleanup now
+              </button>
+              <p>
+                Checks expired server media and temporary uploads older than one
+                hour. Browser drafts remain until deleted.
+              </p>
+            </>
+          )}
+          {showSessionControls && (
+            <details>
+              <summary>Anonymous workspace privacy &amp; session control</summary>
+              <p>
+                Morphix AI requires no login or account. Your browser holds a
+                random 256-bit workspace key that isolates your private projects,
+                uploads, previews, and exports from every other session. Clearing
+                browser storage removes access from this browser (without
+                extending cross-device recovery). Revoking the session below
+                permanently invalidates this key on the server, erases server
+                projects and media for this session, and clears this browser’s
+                local drafts and saved preferences.
+              </p>
+              {vm.sessionRequiresIssue && !vm.hasIssuedSession && (
+                <p>
+                  No server session has been issued for this browser yet. Your
+                  drafts remain local and can be deleted individually in My
+                  Projects.
+                </p>
+              )}
+              <button
+                disabled={!vm.canManageSession || vm.activeJobs > 0}
+                onClick={() =>
+                  executeSessionRevocation({
+                    getLiveState: () => liveRef.current,
+                    getHasIssuedSession: readHasIssuedSession,
+                    promptFn: (msg) => window.prompt(msg),
+                    revokeFn,
+                    resetDraftsFn,
+                    createSessionFn,
+                    reloadFn: () => location.reload(),
+                    onError: tell,
+                  })
                 }
-              }}
-            >
-              Revoke session &amp; start fresh anonymous workspace
-            </button>
-          </details>
-          <details>
-            <summary>Report misuse or safety concern</summary>
-            <p>
-              Morphix AI prohibits nonconsensual intimate content, deceptive
-              impersonation, fraud, and harassment. Reports are privacy-minimized
-              and require no account.
-            </p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const fd = new FormData(form);
-                try {
-                  const { data } = await submitAbuseReport({
-                    category: String(fd.get("category") || "other"),
-                    resource_kind: "general",
-                    summary: String(fd.get("summary") || "").trim(),
-                  });
-                  tell("Abuse report recorded (" + data.id.slice(0, 8) + ").");
-                  form.reset();
-                } catch (err) {
-                  tell(err.message);
-                }
-              }}
-            >
-              <label>
-                Category
-                <select name="category" defaultValue="impersonation">
-                  <option value="nonconsensual">Nonconsensual content</option>
-                  <option value="impersonation">Unauthorized impersonation</option>
-                  <option value="harassment">Harassment</option>
-                  <option value="fraud">Fraud</option>
-                  <option value="illegal">Illegal content</option>
-                  <option value="other">Other safety issue</option>
-                </select>
-              </label>
-              <label>
-                Details (min 10 characters, do not include private keys)
-                <input
-                  name="summary"
-                  type="text"
-                  minLength={10}
-                  maxLength={2000}
-                  required
-                  placeholder="Describe the concern for operator review"
-                />
-              </label>
-              <button>Submit report</button>
-            </form>
-          </details>
-          <details>
-            <summary>Reset this workspace</summary>
-            <p>
-              Close other tabs first. This permanently removes this workspace’s
-              server projects, uploads, results, histories, current browser
-              drafts and defaults. Downloads and backups remain.
-            </p>
-            <button
-              disabled={state.active_jobs > 0}
-              onClick={async () => {
-                if (
-                  window.prompt(
-                    "Type RESET to delete this workspace’s data.",
-                  ) !== "RESET"
-                )
-                  return;
-                try {
-                  await request("/workspace", {
-                    method: "DELETE",
-                    body: { confirm: "RESET" },
-                  });
-                  try {
-                    await resetDrafts();
-                  } catch {
-                    tell(
-                      "Server reset complete. Browser cleanup failed. Retry reset in this tab.",
-                    );
+              >
+                Revoke session &amp; start fresh anonymous workspace
+              </button>
+            </details>
+          )}
+          {showReportControls && (
+            <details>
+              <summary>Report misuse or safety concern</summary>
+              <p>
+                Morphix AI prohibits nonconsensual intimate content, deceptive
+                impersonation, fraud, and harassment. Reports are privacy-minimized
+                and require no account.
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const live = liveRef.current;
+                  if (
+                    !live.mounted ||
+                    !canRunAbuseReport(live.snapshot, { checking: live.checking })
+                  ) {
                     return;
                   }
-                  location.reload();
-                } catch (e) {
-                  tell(e.message);
-                }
-              }}
-            >
-              Reset workspace
-            </button>
-          </details>
+                  const form = e.currentTarget;
+                  const fd = new FormData(form);
+                  try {
+                    const { data } = await reportFn({
+                      category: String(fd.get("category") || "other"),
+                      resource_kind: "general",
+                      summary: String(fd.get("summary") || "").trim(),
+                    });
+                    if (!liveRef.current.mounted) return;
+                    tell(
+                      "Abuse report recorded (" + data.id.slice(0, 8) + ").",
+                    );
+                    form.reset();
+                  } catch (err) {
+                    if (liveRef.current.mounted) tell(err.message);
+                  }
+                }}
+              >
+                <label>
+                  Category
+                  <select name="category" defaultValue="impersonation">
+                    <option value="nonconsensual">Nonconsensual content</option>
+                    <option value="impersonation">
+                      Unauthorized impersonation
+                    </option>
+                    <option value="harassment">Harassment</option>
+                    <option value="fraud">Fraud</option>
+                    <option value="illegal">Illegal content</option>
+                    <option value="other">Other safety issue</option>
+                  </select>
+                </label>
+                <label>
+                  Details (min 10 characters, do not include private keys)
+                  <input
+                    name="summary"
+                    type="text"
+                    minLength={10}
+                    maxLength={2000}
+                    required
+                    placeholder="Describe the concern for operator review"
+                  />
+                </label>
+                <button disabled={!vm.canSubmitReport}>Submit report</button>
+              </form>
+            </details>
+          )}
+          {showWorkspaceControls && (
+            <details>
+              <summary>Reset this workspace</summary>
+              <p>
+                Close other tabs first. This permanently removes this workspace’s
+                server projects, uploads, results, histories, current browser
+                drafts and defaults. Downloads and backups remain.
+              </p>
+              <button
+                disabled={!vm.canManageWorkspace || vm.activeJobs > 0}
+                onClick={async () => {
+                  const before = liveRef.current;
+                  if (
+                    !before.mounted ||
+                    !canRunWorkspaceWrite(before.snapshot, {
+                      checking: before.checking,
+                    }) ||
+                    before.activeJobs > 0
+                  ) {
+                    return;
+                  }
+                  if (
+                    window.prompt(
+                      "Type RESET to delete this workspace’s data.",
+                    ) !== "RESET"
+                  )
+                    return;
+                  const afterPrompt = liveRef.current;
+                  if (
+                    !afterPrompt.mounted ||
+                    !canRunWorkspaceWrite(afterPrompt.snapshot, {
+                      checking: afterPrompt.checking,
+                    }) ||
+                    afterPrompt.activeJobs > 0
+                  ) {
+                    return;
+                  }
+                  try {
+                    await reqFn("/workspace", {
+                      method: "DELETE",
+                      body: { confirm: "RESET" },
+                    });
+                    try {
+                      await resetDraftsFn();
+                    } catch {
+                      if (liveRef.current.mounted) {
+                        tell(
+                          "Server reset complete. Browser cleanup failed. Retry reset in this tab.",
+                        );
+                      }
+                      return;
+                    }
+                    location.reload();
+                  } catch (e) {
+                    if (liveRef.current.mounted) tell(e.message);
+                  }
+                }}
+              >
+                Reset workspace
+              </button>
+            </details>
+          )}
         </>
       )}
       <p>
