@@ -7,11 +7,15 @@ import {
   buildCopyActionViewModel,
   buildDiagnosticsViewModel,
   buildServerCopiesViewModel,
+  buildStudioStatusViewModel,
+  canRequestStudioEstimate,
   canRunAbuseReport,
   canRunServerCopyWrite,
   canRunSessionControl,
+  canRunStudioProcessing,
   canRunWorkspaceWrite,
   classifyHealth,
+  createPendingRecoveryTracker,
   createRequestGuard,
   executeSessionRevocation,
   guardLiveServerCopyAction,
@@ -19,6 +23,7 @@ import {
   loadCopyActionStatus,
   loadDiagnosticsSnapshot,
   loadServerCopiesSnapshot,
+  loadStudioStatus,
   requiresIssuedSession,
   SESSION_REVOKE_PROMPT,
 } from "./serverStatus.js";
@@ -1014,4 +1019,403 @@ test("Slim local control-plane health omitting strict_sessions blocks unissued r
   assert.equal(resetDraftsCalls, 1);
   assert.equal(postSessionCalls, 1);
   assert.equal(reloadCalls, 1);
+});
+
+test("Studio slim mode (local and public): shows connected control plane with zero capabilities or estimate calls", async () => {
+  const slimLocal = {
+    ...SLIM_HEALTH,
+    deployment_profile: "local",
+  };
+  for (const [label, payload] of [
+    ["public", SLIM_HEALTH],
+    ["local", slimLocal],
+  ]) {
+    let healthCalls = 0;
+    let capCalls = 0;
+    const snap = await loadStudioStatus({
+      fetchHealth: async () => {
+        healthCalls += 1;
+        return { data: payload };
+      },
+      fetchCapabilities: async () => {
+        capCalls += 1;
+        throw new Error("Capabilities must not be called in slim mode");
+      },
+    });
+    assert.equal(healthCalls, 1, `${label}: expected single health read`);
+    assert.equal(capCalls, 0, `${label}: capabilities must be skipped`);
+    assert.equal(snap.status, "control_plane");
+    assert.equal(snap.capabilities, null);
+    assert.equal(canRunStudioProcessing(snap), false);
+
+    // Even after loading the bundled synthetic sample, server estimates stay suppressed
+    assert.equal(
+      canRequestStudioEstimate(snap, {
+        checking: false,
+        native512: false,
+        hasVideo: true,
+        genBusy: false,
+        hasGeneratedJob: false,
+      }),
+      false,
+    );
+
+    const vm = buildStudioStatusViewModel(snap);
+    assert.equal(vm.state, "control_plane");
+    assert.equal(vm.badgeLabel, "Control plane connected");
+    assert.match(
+      vm.bannerMessage,
+      /Control plane connected\. Use the full local backend for processing\. Browser drafts are available\./,
+    );
+    assert.doesNotMatch(vm.engineStatus, /offline/i);
+    assert.doesNotMatch(vm.readinessOverride, /offline/i);
+    assert.equal(vm.canRunProcessing, false);
+    assert.equal(vm.canGenerateEngine, false);
+    assert.equal(vm.showRecheck, true);
+  }
+});
+
+test("Studio full backend with AI disabled (local & public shapes) and partial capabilities failure preserves connected state", async () => {
+  // 1. Legacy full local backend with AI/replacement unavailable
+  let localHealthCalls = 0;
+  let localCapCalls = 0;
+  const fullLocal = await loadStudioStatus({
+    fetchHealth: async () => {
+      localHealthCalls += 1;
+      return { data: FULL_LOCAL_HEALTH };
+    },
+    fetchCapabilities: async () => {
+      localCapCalls += 1;
+      return { data: { ...FULL_CAPABILITIES, replacement_available: false } };
+    },
+  });
+  assert.equal(localHealthCalls, 1);
+  assert.equal(localCapCalls, 1);
+  assert.equal(fullLocal.status, "full");
+  assert.equal(canRunStudioProcessing(fullLocal), true);
+  // Clip loaded before health completed can request estimate once full backend resolves
+  assert.equal(
+    canRequestStudioEstimate(null, { checking: true, hasVideo: true }),
+    false,
+  );
+  assert.equal(
+    canRequestStudioEstimate(fullLocal, { checking: false, hasVideo: true }),
+    true,
+  );
+  // Existing native512 / busy / generatedJob exclusions remain enforced
+  assert.equal(
+    canRequestStudioEstimate(fullLocal, { native512: true, hasVideo: true }),
+    false,
+  );
+  assert.equal(
+    canRequestStudioEstimate(fullLocal, { hasVideo: true, genBusy: true }),
+    false,
+  );
+  assert.equal(
+    canRequestStudioEstimate(fullLocal, { hasVideo: true, hasGeneratedJob: true }),
+    false,
+  );
+  const localVm = buildStudioStatusViewModel(fullLocal);
+  assert.equal(localVm.state, "full");
+  assert.equal(localVm.canRunProcessing, true);
+  assert.equal(localVm.canGenerateEngine, false);
+  assert.doesNotMatch(localVm.engineStatus, /Local backend offline/i);
+
+  // 2. Full public backend with omitted mode, AI disabled, and 403 capabilities restriction
+  const fullPublic = await loadStudioStatus({
+    fetchHealth: async () => ({ data: FULL_PUBLIC_AI_OFF_HEALTH }),
+    fetchCapabilities: async () => {
+      const err = new Error("Restricted");
+      err.status = 403;
+      throw err;
+    },
+  });
+  assert.equal(fullPublic.status, "full");
+  assert.equal(fullPublic.capabilities, null);
+  assert.equal(fullPublic.capabilitiesError, "");
+  assert.equal(canRunStudioProcessing(fullPublic), true);
+  assert.equal(
+    canRequestStudioEstimate(fullPublic, { hasVideo: true }),
+    true,
+  );
+  const publicVm = buildStudioStatusViewModel(fullPublic);
+  assert.equal(publicVm.state, "partial");
+  assert.equal(publicVm.badgeLabel, "Backend connected");
+  assert.doesNotMatch(publicVm.engineStatus, /offline/i);
+  assert.equal(publicVm.canGenerateEngine, false);
+
+  // 3. Full backend where optional /system/capabilities returns 500 preserves health connection
+  const partial500 = await loadStudioStatus({
+    fetchHealth: async () => ({ data: FULL_LOCAL_HEALTH }),
+    fetchCapabilities: async () => {
+      const err = new Error("Capability probe failed");
+      err.status = 500;
+      throw err;
+    },
+  });
+  assert.equal(partial500.status, "full");
+  assert.equal(partial500.capability.connected, true);
+  assert.match(partial500.capabilitiesError, /Capability probe failed/);
+  const partialVm = buildStudioStatusViewModel(partial500);
+  assert.equal(partialVm.state, "partial");
+  assert.equal(partialVm.badgeLabel, "Backend connected");
+  assert.match(partialVm.bannerMessage, /Backend connected, but engine capabilities/);
+  assert.equal(partialVm.showRecheck, true);
+});
+
+test("Studio races, rapid retries, abort, and estimate invalidation cannot leak stale state", async () => {
+  const guard = createRequestGuard();
+  const slowFull = deferred();
+  const fastSlim = deferred();
+  let current = null;
+
+  const req1 = guard.next();
+  const p1 = loadStudioStatus({
+    signal: req1.signal,
+    fetchHealth: () => slowFull.promise,
+    fetchCapabilities: async () => ({
+      data: { ...FULL_CAPABILITIES, replacement_available: true },
+    }),
+  }).then((res) => {
+    if (req1.isCurrent() && !res.aborted) current = res;
+    return res;
+  });
+
+  // Rapid retry supersedes req1 with a newer slim control-plane response
+  const req2 = guard.next();
+  assert.equal(req1.signal.aborted, true);
+  assert.equal(req1.isCurrent(), false);
+  const p2 = loadStudioStatus({
+    signal: req2.signal,
+    fetchHealth: () => fastSlim.promise,
+    fetchCapabilities: async () => {
+      throw new Error("forbidden");
+    },
+  }).then((res) => {
+    if (req2.isCurrent() && !res.aborted) current = res;
+    return res;
+  });
+
+  fastSlim.resolve({ data: SLIM_HEALTH });
+  await p2;
+  assert.equal(current.status, "control_plane");
+  assert.equal(canRunStudioProcessing(current), false);
+  assert.equal(canRequestStudioEstimate(current, { hasVideo: true }), false);
+
+  // Stale full response resolves late — must NOT overwrite slim state or re-enable processing
+  slowFull.resolve({ data: FULL_LOCAL_HEALTH });
+  const r1 = await p1;
+  assert.equal(r1.aborted, true);
+  assert.equal(current.status, "control_plane");
+  assert.equal(canRunStudioProcessing(current), false);
+
+  // Aborting an active check during navigation/unmount leaves no error state
+  const req3 = guard.next();
+  const pending = deferred();
+  const p3 = loadStudioStatus({
+    signal: req3.signal,
+    fetchHealth: (sig) =>
+      new Promise((resolve, reject) => {
+        sig.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+        pending.promise.then(resolve, reject);
+      }),
+    fetchCapabilities: async () => ({ data: FULL_CAPABILITIES }),
+  });
+  guard.cancel();
+  const r3 = await p3;
+  assert.equal(r3.aborted, true);
+  assert.equal(current.status, "control_plane");
+});
+
+test("Studio offline, invalid, timed-out, and unsupported-mode backends block processing until valid recovery", async () => {
+  let capCalls = 0;
+  const forbiddenCap = async () => {
+    capCalls += 1;
+    return { data: FULL_CAPABILITIES };
+  };
+
+  const offline = await loadStudioStatus({
+    fetchHealth: async () => {
+      throw new Error("Connection refused");
+    },
+    fetchCapabilities: forbiddenCap,
+  });
+  const invalid = await loadStudioStatus({
+    fetchHealth: async () => ({ data: { status: "degraded" } }),
+    fetchCapabilities: forbiddenCap,
+  });
+  const unsupported = await loadStudioStatus({
+    fetchHealth: async () => ({
+      data: { status: "ok", version: "1.0.0", database: "ok", mode: "maintenance" },
+    }),
+    fetchCapabilities: forbiddenCap,
+  });
+  const timedOut = await loadStudioStatus({
+    timeoutMs: 15,
+    fetchHealth: (sig) =>
+      new Promise((_resolve, reject) => {
+        sig.addEventListener("abort", () => reject(sig.reason), { once: true });
+      }),
+    fetchCapabilities: forbiddenCap,
+  });
+
+  assert.equal(capCalls, 0);
+  for (const snap of [offline, invalid, unsupported, timedOut]) {
+    assert.equal(snap.status, "offline");
+    assert.equal(canRunStudioProcessing(snap), false);
+    assert.equal(canRequestStudioEstimate(snap, { hasVideo: true }), false);
+    const vm = buildStudioStatusViewModel(snap);
+    assert.equal(vm.state, "offline");
+    assert.equal(vm.canRunProcessing, false);
+    assert.equal(vm.canGenerateEngine, false);
+    assert.equal(vm.showRecheck, true);
+  }
+  assert.match(unsupported.error, /unsupported mode/i);
+  assert.match(timedOut.error, /timed out/i);
+
+  // Recovery to valid full backend enables supported actions only (AI still off -> canGenerateEngine false)
+  const recovered = await loadStudioStatus({
+    fetchHealth: async () => ({ data: FULL_LOCAL_HEALTH }),
+    fetchCapabilities: forbiddenCap,
+  });
+  assert.equal(capCalls, 1);
+  assert.equal(recovered.status, "full");
+  assert.equal(canRunStudioProcessing(recovered), true);
+  assert.equal(canRequestStudioEstimate(recovered, { hasVideo: true }), true);
+  assert.equal(buildStudioStatusViewModel(recovered).canGenerateEngine, false);
+});
+
+test("Synthetic pending draft survives limited/offline mode and initiates at most one recovery per operation on reconnect", async () => {
+  const tracker = createPendingRecoveryTracker();
+  const slimSnap = await loadStudioStatus({
+    fetchHealth: async () => ({ data: SLIM_HEALTH }),
+    fetchCapabilities: async () => {
+      throw new Error("forbidden");
+    },
+  });
+  const offlineSnap = await loadStudioStatus({
+    fetchHealth: async () => {
+      throw new Error("Offline");
+    },
+    fetchCapabilities: async () => ({ data: FULL_CAPABILITIES }),
+  });
+  const fullSnap = await loadStudioStatus({
+    fetchHealth: async () => ({ data: FULL_LOCAL_HEALTH }),
+    fetchCapabilities: async () => ({ data: FULL_CAPABILITIES }),
+  });
+
+  const pendingDraft = {
+    id: "draft-synth-1",
+    pendingDetection: "det-job-101",
+    pendingScan: null,
+    pendingGeneration: null,
+    submittingProject: "proj-sub-202",
+  };
+
+  // While checking, in slim mode, or offline: zero recoveries claimed and pending IDs stay intact
+  assert.deepEqual(tracker.claim(null, pendingDraft, { checking: true }), []);
+  assert.deepEqual(tracker.claim(slimSnap, pendingDraft, { checking: false }), []);
+  assert.deepEqual(tracker.claim(offlineSnap, pendingDraft, { checking: false }), []);
+  assert.equal(pendingDraft.pendingDetection, "det-job-101");
+  assert.equal(pendingDraft.submittingProject, "proj-sub-202");
+
+  // First compatible full-backend connection claims each pending recovery exactly once
+  const firstClaim = tracker.claim(fullSnap, pendingDraft, { checking: false });
+  assert.equal(firstClaim.length, 2);
+  assert.equal(firstClaim[0].kind, "detection");
+  assert.equal(firstClaim[0].resumeId, "det-job-101");
+  assert.equal(firstClaim[1].kind, "submission");
+  assert.equal(firstClaim[1].projectId, "proj-sub-202");
+
+  // Subsequent rerenders, brief offline blip, and reconnects must NOT duplicate recovery
+  assert.deepEqual(tracker.claim(fullSnap, pendingDraft, { checking: false }), []);
+  assert.deepEqual(tracker.claim(offlineSnap, pendingDraft, { checking: false }), []);
+  assert.deepEqual(tracker.claim(fullSnap, pendingDraft, { checking: false }), []);
+
+  // Pending scan checkpoint (both non-empty and empty `[]` array) defers until full backend
+  // and claims once without replaying POST
+  const scanDraft = {
+    id: "draft-synth-2",
+    pendingDetection: null,
+    pendingScan: ["old-det-1"],
+    pendingGeneration: "gen-job-303",
+    submittingProject: null,
+  };
+  assert.deepEqual(tracker.claim(slimSnap, scanDraft, { checking: false }), []);
+  const scanClaim = tracker.claim(fullSnap, scanDraft, { checking: false });
+  assert.equal(scanClaim.length, 2);
+  assert.equal(scanClaim[0].kind, "scan");
+  assert.equal(scanClaim[0].resumeId, null);
+  assert.equal(scanClaim[1].kind, "generation");
+  assert.equal(scanClaim[1].resumeId, "gen-job-303");
+  assert.deepEqual(tracker.claim(fullSnap, scanDraft, { checking: false }), []);
+
+  // Empty `pendingScan: []` array + ambiguous prior `submittingProject` + switching drafts
+  const emptyScanDraft = {
+    id: "draft-synth-3",
+    pendingDetection: null,
+    pendingScan: [],
+    pendingGeneration: null,
+    submittingProject: "proj-ambig-404",
+  };
+  let uploadPosts = 0;
+  let processPosts = 0;
+  let recoveryLookups = 0;
+  const runRecoveryActions = (actions) => {
+    for (const act of actions) {
+      recoveryLookups += 1;
+      // Recovery only performs lookup/resume; never replays upload or creation POSTs
+      if (act.kind === "upload" || act.kind === "create") {
+        uploadPosts += 1;
+        processPosts += 1;
+      }
+    }
+  };
+
+  assert.deepEqual(
+    tracker.claim(slimSnap, emptyScanDraft, { checking: false }),
+    [],
+  );
+  assert.deepEqual(
+    tracker.claim(offlineSnap, emptyScanDraft, { checking: false }),
+    [],
+  );
+  const emptyScanClaim = tracker.claim(fullSnap, emptyScanDraft, {
+    checking: false,
+  });
+  assert.equal(emptyScanClaim.length, 2);
+  assert.equal(emptyScanClaim[0].kind, "scan");
+  assert.equal(emptyScanClaim[0].resumeId, null);
+  assert.equal(emptyScanClaim[1].kind, "submission");
+  assert.equal(emptyScanClaim[1].projectId, "proj-ambig-404");
+  runRecoveryActions(emptyScanClaim);
+  assert.equal(recoveryLookups, 2);
+  assert.equal(uploadPosts, 0);
+  assert.equal(processPosts, 0);
+
+  // Ambiguous submission remains set across reconnect and switching drafts back & forth:
+  // switching to draft-synth-1 and back to draft-synth-3 must NOT re-trigger either recovery
+  assert.deepEqual(
+    tracker.claim(fullSnap, pendingDraft, { checking: false }),
+    [],
+  );
+  assert.deepEqual(
+    tracker.claim(fullSnap, emptyScanDraft, { checking: false }),
+    [],
+  );
+  assert.deepEqual(
+    tracker.claim(offlineSnap, emptyScanDraft, { checking: false }),
+    [],
+  );
+  assert.deepEqual(
+    tracker.claim(fullSnap, emptyScanDraft, { checking: false }),
+    [],
+  );
+  assert.equal(recoveryLookups, 2);
+  assert.equal(uploadPosts, 0);
+  assert.equal(processPosts, 0);
 });

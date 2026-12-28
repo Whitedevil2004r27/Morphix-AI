@@ -19,7 +19,12 @@ import {
   Cpu,
 } from "lucide-react";
 import Player from "./Player";
-import { request, capabilities, estimateProcessing } from "./src/api/client";
+import {
+  request,
+  capabilities,
+  estimateProcessing,
+  health,
+} from "./src/api/client";
 import { upload } from "./src/api/media";
 import {
   cancelDetection,
@@ -49,6 +54,14 @@ import {
   formatStage,
   summarizeEstimate,
 } from "./src/processingTelemetry";
+import {
+  buildStudioStatusViewModel,
+  canRequestStudioEstimate,
+  canRunStudioProcessing,
+  createPendingRecoveryTracker,
+  createRequestGuard,
+  loadStudioStatus,
+} from "./src/serverStatus";
 
 export function useURL(file) {
   const [url, set] = useState();
@@ -377,7 +390,8 @@ export default function Studio({
   const dirty = /saving|unsaved|failed|unavailable/i.test(saveState);
   const [tab, choose] = useState("Media"),
     [loading, busy] = useState(false),
-    [caps, setCaps] = useState(undefined),
+    [studioSnap, setStudioSnap] = useState(null),
+    [studioChecking, setStudioChecking] = useState(true),
     [detState, setDetState] = useState({
       busy: false,
       jobId: null,
@@ -442,6 +456,18 @@ export default function Studio({
     return () => clearTimeout(t);
   }, [genState.busy, genState.stale, genState.updated]);
   async function recoverSubmission() {
+    if (
+      !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+        checking: studioStatusRef.current.checking,
+      })
+    ) {
+      tell(
+        studioStatusRef.current.snapshot?.status === "control_plane"
+          ? "Control plane connected. Use the full local backend to recover submitted jobs."
+          : "Local backend unavailable. Your pending job information is preserved.",
+      );
+      return;
+    }
     const ctrl = new AbortController();
     genAbort.current = ctrl;
     setGenState((s) => ({
@@ -470,23 +496,67 @@ export default function Studio({
   const renderDevice = p.device || "auto";
   const [uploadRatio, uploading] = useState(null);
   const [connection, reconnect] = useState(0);
-  useEffect(() => {
-    if (p.pendingDetection || p.pendingScan) analyzeVideo(p.pendingDetection);
-    if (p.pendingGeneration) generateVideo(p.pendingGeneration);
-    else if (p.submittingProject) recoverSubmission();
-  }, []);
+  const studioGuardRef = useRef(null);
+  if (!studioGuardRef.current) studioGuardRef.current = createRequestGuard();
+  const recoveryTrackerRef = useRef(null);
+  if (!recoveryTrackerRef.current) {
+    recoveryTrackerRef.current = createPendingRecoveryTracker();
+  }
+  const studioStatusRef = useRef({
+    snapshot: studioSnap,
+    checking: studioChecking,
+    mounted: true,
+  });
+  studioStatusRef.current.snapshot = studioSnap;
+  studioStatusRef.current.checking = studioChecking;
+
+  const caps =
+    studioChecking && !studioSnap
+      ? undefined
+      : (studioSnap?.capabilities ?? null);
 
   useEffect(() => {
-    const ctrl = new AbortController();
-    capabilities(ctrl.signal)
-      .then((r) => setCaps(r.data))
-      .catch(() => setCaps(null));
-    return () => {
-      ctrl.abort();
-    };
+    const req = studioGuardRef.current.next();
+    setStudioChecking(true);
+    loadStudioStatus({
+      signal: req.signal,
+      fetchHealth: health,
+      fetchCapabilities: capabilities,
+    }).then((next) => {
+      if (!req.isCurrent() || next.aborted) return;
+      setStudioSnap(next);
+      setStudioChecking(false);
+    });
+    return () => studioGuardRef.current.cancel();
   }, [connection]);
+
+  useEffect(() => {
+    const actions = recoveryTrackerRef.current.claim(studioSnap, p, {
+      checking: studioChecking,
+    });
+    for (const act of actions) {
+      if (act.kind === "detection" || act.kind === "scan") {
+        analyzeVideo(act.resumeId);
+      } else if (act.kind === "generation") {
+        generateVideo(act.resumeId);
+      } else if (act.kind === "submission") {
+        recoverSubmission();
+      }
+    }
+  }, [
+    studioSnap,
+    studioChecking,
+    p.id,
+    p.pendingDetection,
+    p.pendingScan,
+    p.pendingGeneration,
+    p.submittingProject,
+  ]);
+
   useEffect(
     () => () => {
+      studioStatusRef.current.mounted = false;
+      studioGuardRef.current.cancel();
       detAbort.current?.abort();
       refAbort.current?.abort();
       genAbort.current?.abort();
@@ -527,14 +597,35 @@ export default function Studio({
     1,
     p.multiple ? Object.values(refsByTrack).filter(Boolean).length : 1,
   );
+  const studioVm = buildStudioStatusViewModel(studioSnap, {
+    checking: studioChecking,
+    native512,
+    has512,
+  });
+  const canEstimate = canRequestStudioEstimate(studioSnap, {
+    checking: studioChecking,
+    native512,
+    hasVideo: Boolean(p.video || p.serverVideoId),
+    genBusy: genState.busy,
+    hasGeneratedJob: Boolean(p.generatedJob),
+  });
   useEffect(() => {
     const seq = ++estimateSeq.current;
     setTimeEstimate(null);
-    if (native512 || (!p.video && !p.serverVideoId) || genState.busy || p.generatedJob) {
-      return;
+    if (!canEstimate) {
+      return undefined;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
+      if (
+        ctrl.signal.aborted ||
+        !studioStatusRef.current.mounted ||
+        !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+          checking: studioStatusRef.current.checking,
+        })
+      ) {
+        return;
+      }
       estimateProcessing(
         {
           duration_seconds: clipDuration,
@@ -548,7 +639,14 @@ export default function Studio({
         ctrl.signal,
       )
         .then(({ data }) => {
-          if (!ctrl.signal.aborted && estimateSeq.current === seq) {
+          if (
+            !ctrl.signal.aborted &&
+            studioStatusRef.current.mounted &&
+            estimateSeq.current === seq &&
+            canRunStudioProcessing(studioStatusRef.current.snapshot, {
+              checking: studioStatusRef.current.checking,
+            })
+          ) {
             setTimeEstimate(data);
           }
         })
@@ -559,6 +657,7 @@ export default function Studio({
       ctrl.abort();
     };
   }, [
+    canEstimate,
     p.video,
     p.serverVideoId,
     p.start,
@@ -656,6 +755,18 @@ export default function Studio({
     device: "cpu",
   });
   async function analyzeVideo(resume = null) {
+    if (
+      !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+        checking: studioStatusRef.current.checking,
+      })
+    ) {
+      tell(
+        studioStatusRef.current.snapshot?.status === "control_plane"
+          ? "Control plane connected. Use the full local backend for face analysis."
+          : "Local backend unavailable. Browser drafts are unaffected.",
+      );
+      return;
+    }
     if (
       !p.video ||
       detState.busy ||
@@ -896,6 +1007,18 @@ export default function Studio({
     priorId,
   ) {
     if (!file || !consentOk) return;
+    if (
+      !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+        checking: studioStatusRef.current.checking,
+      })
+    ) {
+      tell(
+        studioStatusRef.current.snapshot?.status === "control_plane"
+          ? "Control plane connected. Use the full local backend for portrait validation."
+          : "Local backend unavailable. Browser drafts are unaffected.",
+      );
+      return;
+    }
     refAbort.current?.abort();
     const ctrl = new AbortController();
     refAbort.current = ctrl;
@@ -949,6 +1072,18 @@ export default function Studio({
   }
 
   async function generateVideo(resume = null) {
+    if (
+      !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+        checking: studioStatusRef.current.checking,
+      })
+    ) {
+      tell(
+        studioStatusRef.current.snapshot?.status === "control_plane"
+          ? "Control plane connected. Use the full local backend for AI generation."
+          : "Local backend unavailable. Your browser draft is unaffected.",
+      );
+      return;
+    }
     if (
       submitting.current ||
       (!resume && (p.pendingGeneration || p.submittingProject))
@@ -1302,7 +1437,7 @@ export default function Studio({
     (!native512 || has512) &&
     !refChecking &&
     (p.settings["Identity strength"] ?? 85) > 0 &&
-    caps?.replacement_available &&
+    studioVm.canGenerateEngine &&
     !detState.busy &&
     !genState.busy,
   );
@@ -1317,7 +1452,9 @@ export default function Studio({
     !refChecking,
   );
   const readinessMessage = !p.video
-    ? "Add a video to start"
+    ? studioVm.state === "control_plane"
+      ? studioVm.readinessOverride
+      : "Add a video to start"
     : p.generatedJob && !p.generatedVideo
       ? "Checking preview access…"
       : p.generatedJob
@@ -1328,14 +1465,12 @@ export default function Studio({
           " frames replaced"
         : genState.busy
           ? genState.message
-          : !p.consent
-            ? "Confirm permission in Media"
-            : !caps
-              ? caps === undefined
-                ? "Checking local engine…"
-                : "Local backend offline"
-              : !caps.replacement_available
-                ? "Replacement model unavailable"
+          : studioVm.state === "control_plane"
+            ? studioVm.readinessOverride
+            : !p.consent
+              ? "Confirm permission in Media"
+              : studioVm.readinessOverride
+                ? studioVm.readinessOverride
                 : !p.detectionId || !hasTracks
                   ? "Analyze video to detect target faces"
                   : !hasAssignedTrack
@@ -1521,7 +1656,7 @@ export default function Studio({
           value={p.name}
           onChange={(e) => update({ name: e.target.value })}
         />
-        {caps && (
+        {caps ? (
           <span className="device-pill" title={caps.active_execution_provider}>
             <Cpu />
             {deviceLabel(
@@ -1531,10 +1666,22 @@ export default function Studio({
                 caps.active_execution_provider,
             )}
           </span>
-        )}
-        {caps === null && (
-          <button onClick={() => reconnect((v) => v + 1)}>
-            Reconnect engine
+        ) : studioVm.badgeLabel ? (
+          <span
+            className="device-pill"
+            role="status"
+            title={studioVm.bannerMessage || studioVm.badgeLabel}
+          >
+            <Cpu />
+            {studioVm.badgeLabel}
+          </span>
+        ) : null}
+        {studioVm.showRecheck && (
+          <button
+            disabled={studioChecking}
+            onClick={() => reconnect((v) => v + 1)}
+          >
+            {studioVm.recheckLabel}
           </button>
         )}
         <small
@@ -1569,15 +1716,28 @@ export default function Studio({
           Redo
         </button>
         <button
-          onClick={() =>
+          disabled={!studioVm.canRunProcessing}
+          title={
+            studioVm.state === "control_plane"
+              ? "Processing center requires the full local backend"
+              : undefined
+          }
+          onClick={() => {
+            if (
+              !canRunStudioProcessing(studioStatusRef.current.snapshot, {
+                checking: studioStatusRef.current.checking,
+              })
+            ) {
+              return;
+            }
             modal(
               <Processing
                 p={p}
                 close={() => modal(null)}
                 retry={(det) => (det ? analyzeVideo() : generateVideo())}
               />,
-            )
-          }
+            );
+          }}
         >
           Processing
         </button>
@@ -1735,6 +1895,7 @@ export default function Studio({
                     <button
                       className="primary analyze-btn"
                       disabled={
+                        !studioVm.canRunProcessing ||
                         detState.busy ||
                         genState.busy ||
                         (!p.consent && !p.pendingDetection && !p.pendingScan) ||
@@ -1836,7 +1997,7 @@ export default function Studio({
                                   [t.track_id]: p.refs[0],
                                 },
                               });
-                              if (p.consent)
+                              if (p.consent && studioVm.canRunProcessing)
                                 runReferenceValidation(
                                   p.refs[0],
                                   t.track_id,
@@ -1991,6 +2152,7 @@ export default function Studio({
                           {currentValidation.offline && p.consent && (
                             <button
                               className="sample"
+                              disabled={!studioVm.canRunProcessing}
                               onClick={() =>
                                 runReferenceValidation(
                                   currentRefFile,
@@ -2014,7 +2176,7 @@ export default function Studio({
                                   currentValidation.media_id,
                                 )
                               }
-                              disabled={!p.consent}
+                              disabled={!p.consent || !studioVm.canRunProcessing}
                             />
                           )}
                           {currentValidation.quality?.face_width > 0 && (
@@ -2039,6 +2201,7 @@ export default function Studio({
                         p.consent && (
                           <button
                             className="sample"
+                            disabled={!studioVm.canRunProcessing}
                             onClick={() =>
                               runReferenceValidation(
                                 currentRefFile,
@@ -2078,14 +2241,8 @@ export default function Studio({
           >
             Reset to recommended defaults
           </button>
-          <p className="engine-status">
-            {caps?.replacement_available
-              ? native512 && !has512
-                ? "SimSwap files unavailable. Select GHOST or verify both local models."
-                : "Local noncommercial research only"
-              : caps === undefined
-                ? "Checking replacement engine…"
-                : "Replacement engine offline"}
+          <p className="engine-status" role="status">
+            {studioVm.engineStatus}
           </p>
           <label className="spread">
             Face model
@@ -2448,20 +2605,31 @@ export default function Studio({
             Export MP4 <ArrowRight />
           </a>
         ) : p.submittingProject ? (
-          <button onClick={recoverSubmission}>Find submitted job</button>
+          <button
+            disabled={!studioVm.canRunProcessing}
+            onClick={recoverSubmission}
+          >
+            Find submitted job
+          </button>
         ) : p.pendingGeneration ? (
-          <button onClick={() => generateVideo(p.pendingGeneration)}>
+          <button
+            disabled={!studioVm.canRunProcessing}
+            onClick={() => generateVideo(p.pendingGeneration)}
+          >
             Reconnect generation
           </button>
         ) : p.generatedJob ? (
-          <button onClick={() => generateVideo(p.generatedJob.id)}>
+          <button
+            disabled={!studioVm.canRunProcessing}
+            onClick={() => generateVideo(p.generatedJob.id)}
+          >
             Reload completed preview
           </button>
         ) : !canGenerate &&
           p.video &&
           !locked &&
           !refChecking &&
-          caps?.replacement_available ? (
+          studioVm.canGenerateEngine ? (
           <button className="primary" onClick={() => visit(nextStep)}>
             {
               [

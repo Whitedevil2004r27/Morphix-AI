@@ -917,3 +917,307 @@ export function buildCopyActionViewModel(
     canRetry: false,
   };
 }
+
+export function canRunStudioProcessing(snapshot, { checking = false } = {}) {
+  return Boolean(
+    !checking &&
+      snapshot?.status === "full" &&
+      snapshot?.capability?.connected &&
+      snapshot?.capability?.isFullBackend,
+  );
+}
+
+export function canRequestStudioEstimate(
+  snapshot,
+  {
+    checking = false,
+    native512 = false,
+    hasVideo = false,
+    genBusy = false,
+    hasGeneratedJob = false,
+  } = {},
+) {
+  return Boolean(
+    canRunStudioProcessing(snapshot, { checking }) &&
+      !native512 &&
+      hasVideo &&
+      !genBusy &&
+      !hasGeneratedJob,
+  );
+}
+
+/**
+ * Resolve Studio backend connectivity and optional capabilities without
+ * issuing /workspace or /projects calls. In control_plane or offline/invalid
+ * states, /system/capabilities is skipped entirely. On a full backend, a
+ * failed/restricted capabilities call preserves the valid health connection.
+ */
+export async function loadStudioStatus({
+  signal,
+  fetchHealth,
+  fetchCapabilities,
+  timeoutMs = 5000,
+} = {}) {
+  const checked = await fetchValidatedHealth({
+    signal,
+    fetchHealth,
+    timeoutMs,
+    offlineMessage: "Local API unavailable. Your browser draft is unaffected.",
+  });
+  if (checked.aborted) return { aborted: true };
+  if (!checked.ok) {
+    return {
+      aborted: false,
+      status: "offline",
+      capability: checked.capability,
+      health: null,
+      capabilities: null,
+      capabilitiesRestricted: true,
+      capabilitiesError: "",
+      error: checked.error,
+    };
+  }
+
+  const { capability } = checked;
+  if (capability.isControlPlane) {
+    return {
+      aborted: false,
+      status: "control_plane",
+      capability,
+      health: capability.health,
+      capabilities: null,
+      capabilitiesRestricted: true,
+      capabilitiesError: "",
+      error: "",
+    };
+  }
+
+  if (typeof fetchCapabilities !== "function") {
+    return {
+      aborted: false,
+      status: "full",
+      capability,
+      health: capability.health,
+      capabilities: null,
+      capabilitiesRestricted: true,
+      capabilitiesError: "",
+      error: "",
+    };
+  }
+
+  try {
+    const capResponse = await fetchCapabilities(signal);
+    if (signal?.aborted) return { aborted: true };
+    const capsData =
+      capResponse?.data && typeof capResponse.data === "object"
+        ? capResponse.data
+        : null;
+    return {
+      aborted: false,
+      status: "full",
+      capability,
+      health: capability.health,
+      capabilities: capsData,
+      capabilitiesRestricted: !capsData,
+      capabilitiesError: capsData
+        ? ""
+        : "Engine capabilities returned an invalid response.",
+      error: "",
+    };
+  } catch (error) {
+    if (isAbortError(error, signal)) return { aborted: true };
+    return {
+      aborted: false,
+      status: "full",
+      capability,
+      health: capability.health,
+      capabilities: null,
+      capabilitiesRestricted: true,
+      capabilitiesError:
+        error?.status === 403
+          ? ""
+          : error?.message || "Hardware capabilities unavailable.",
+      error: "",
+    };
+  }
+}
+
+export function buildStudioStatusViewModel(
+  snapshot,
+  { checking = false, native512 = false, has512 = false } = {},
+) {
+  if (checking && !snapshot) {
+    return {
+      state: "checking",
+      badgeLabel: "Checking backend…",
+      bannerMessage: "",
+      engineStatus: "Checking replacement engine…",
+      readinessOverride: "Checking local engine…",
+      canRunProcessing: false,
+      canGenerateEngine: false,
+      showRecheck: false,
+      recheckLabel: "Recheck backend",
+    };
+  }
+
+  if (!snapshot || snapshot.status === "offline" || !snapshot.capability?.connected) {
+    return {
+      state: "offline",
+      badgeLabel: checking ? "Checking backend…" : "Backend unavailable",
+      bannerMessage: checking
+        ? ""
+        : snapshot?.error ||
+          "Local backend unavailable. Browser drafts still work locally.",
+      engineStatus: checking
+        ? "Checking replacement engine…"
+        : "Local backend offline",
+      readinessOverride: checking
+        ? "Checking local engine…"
+        : "Local backend offline",
+      canRunProcessing: false,
+      canGenerateEngine: false,
+      showRecheck: !checking,
+      recheckLabel: "Reconnect engine",
+    };
+  }
+
+  if (snapshot.status === "control_plane") {
+    return {
+      state: "control_plane",
+      badgeLabel: checking ? "Checking backend…" : "Control plane connected",
+      bannerMessage:
+        "Control plane connected. Use the full local backend for processing. Browser drafts are available.",
+      engineStatus:
+        "Control plane connected. Processing requires the full local backend.",
+      readinessOverride:
+        "Control plane connected. Use the full local backend for processing. Browser drafts are available.",
+      canRunProcessing: false,
+      canGenerateEngine: false,
+      showRecheck: !checking,
+      recheckLabel: "Recheck backend",
+    };
+  }
+
+  const h = snapshot.health || {};
+  const caps = snapshot.capabilities || null;
+  const canProcess = canRunStudioProcessing(snapshot, { checking });
+
+  if (!caps) {
+    const replacementAvailable = Boolean(
+      h.replacement_available || h.ai_available,
+    );
+    const hasCapError = Boolean(snapshot.capabilitiesError);
+    return {
+      state: "partial",
+      badgeLabel: checking ? "Checking backend…" : "Backend connected",
+      bannerMessage: hasCapError
+        ? "Backend connected, but engine capabilities are unavailable (" +
+          snapshot.capabilitiesError +
+          ")."
+        : "",
+      engineStatus: hasCapError
+        ? "Backend connected · Capabilities unavailable (" +
+          snapshot.capabilitiesError +
+          ")"
+        : replacementAvailable
+          ? "Local noncommercial research only"
+          : "Backend connected · AI processing unavailable",
+      readinessOverride: checking
+        ? "Checking local engine…"
+        : replacementAvailable
+          ? null
+          : "Backend connected · AI processing unavailable",
+      canRunProcessing: canProcess,
+      canGenerateEngine: Boolean(canProcess && replacementAvailable),
+      showRecheck: !checking && hasCapError,
+      recheckLabel: "Recheck backend",
+    };
+  }
+
+  const replacementAvailable = Boolean(
+    caps.replacement_available ?? h.replacement_available ?? h.ai_available,
+  );
+  return {
+    state: "full",
+    badgeLabel: "",
+    bannerMessage: "",
+    engineStatus: replacementAvailable
+      ? native512 && !has512
+        ? "SimSwap files unavailable. Select GHOST or verify both local models."
+        : "Local noncommercial research only"
+      : "Backend connected · Replacement model unavailable",
+    readinessOverride: checking
+      ? "Checking local engine…"
+      : replacementAvailable
+        ? null
+        : "Replacement model unavailable",
+    canRunProcessing: canProcess,
+    canGenerateEngine: Boolean(canProcess && replacementAvailable),
+    showRecheck: false,
+    recheckLabel: "Reconnect engine",
+  };
+}
+
+/**
+ * Defers automatic pending-job recovery until a compatible full backend is
+ * confirmed and ensures each pending operation is claimed at most once across
+ * rerenders or reconnects without replaying unconfirmed POSTs.
+ */
+export function createPendingRecoveryTracker() {
+  const claimed = new Set();
+
+  return {
+    claim(snapshot, draft, { checking = false } = {}) {
+      if (!draft || !canRunStudioProcessing(snapshot, { checking })) {
+        return [];
+      }
+      const draftKey = draft.id || "active";
+      const actions = [];
+
+      if (draft.pendingDetection) {
+        const key = `detection:${draftKey}:${draft.pendingDetection}`;
+        if (!claimed.has(key)) {
+          claimed.add(key);
+          actions.push({
+            kind: "detection",
+            key,
+            resumeId: draft.pendingDetection,
+          });
+        }
+      } else if (draft.pendingScan) {
+        const key = `scan:${draftKey}:${JSON.stringify(draft.pendingScan)}`;
+        if (!claimed.has(key)) {
+          claimed.add(key);
+          actions.push({ kind: "scan", key, resumeId: null });
+        }
+      }
+
+      if (draft.pendingGeneration) {
+        const key = `generation:${draftKey}:${draft.pendingGeneration}`;
+        if (!claimed.has(key)) {
+          claimed.add(key);
+          actions.push({
+            kind: "generation",
+            key,
+            resumeId: draft.pendingGeneration,
+          });
+        }
+      } else if (draft.submittingProject) {
+        const key = `submission:${draftKey}:${draft.submittingProject}`;
+        if (!claimed.has(key)) {
+          claimed.add(key);
+          actions.push({
+            kind: "submission",
+            key,
+            projectId: draft.submittingProject,
+          });
+        }
+      }
+
+      return actions;
+    },
+    hasClaimed(key) {
+      return claimed.has(key);
+    },
+  };
+}
