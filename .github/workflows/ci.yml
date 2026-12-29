@@ -310,23 +310,30 @@ jobs:
   full-stack-https:
     name: Full-Stack HTTPS Integration (Nginx -> Control Plane)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Run full-stack HTTPS verifier unit tests
-        run: python -m unittest scripts/test_verify_full_stack_https.py -v
+      - name: Run full-stack HTTPS & browser verifier unit tests
+        run: |
+          python -m unittest scripts/test_verify_full_stack_https.py -v
+          node --test scripts/browser_https_verify/studio_browser_verify.test.mjs
 
-      - name: Run live full-stack HTTPS integration suite
-        run: python scripts/verify_full_stack_https.py --run-id "fs-${{ github.run_id }}-${{ github.run_attempt }}" --session-limit 4
+      - name: Run live full-stack HTTPS + browser integration suite
+        run: python scripts/verify_full_stack_https.py --browser --run-id "fs-${{ github.run_id }}-${{ github.run_attempt }}" --session-limit 4
 
   deploy-staging-gate:
     name: Staging Deployment Gate (Manual Approval Required)

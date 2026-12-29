@@ -1,0 +1,4 @@
+*
+!package.json
+!package-lock.json
+!studio_browser_verify.mjs

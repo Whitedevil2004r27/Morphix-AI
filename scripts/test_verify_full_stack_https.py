@@ -654,6 +654,317 @@ class TestVerifyFullStackHttps(unittest.TestCase):
                 sock.close()
                 th.join(timeout=3.0)
 
+    def test_browser_opt_in_static_and_cli_validation(self) -> None:
+        # Default static validation does NOT require browser runner
+        info_default = fsh.validate_static_stack(REPO_ROOT)
+        self.assertNotIn("browser_runner", info_default)
+
+        # Opt-in --browser static validation verifies all isolated runner inputs
+        info_browser = fsh.validate_static_stack(REPO_ROOT, include_browser=True)
+        self.assertIn("browser_runner", info_browser)
+        self.assertEqual(info_browser["browser_runner"]["runner_files"], 7)
+
+        self.assertEqual(fsh.main(["--static-only"]), 0)
+        self.assertEqual(fsh.main(["--static-only", "--browser"]), 0)
+        self.assertEqual(fsh.main(["--static-only", "--browser", "--browser-timeout", "10"]), 2)
+        self.assertEqual(fsh.main(["--static-only", "--browser", "--browser-timeout", "9999"]), 2)
+
+        with self.assertRaises(ValueError):
+            fsh.validate_browser_timeout(29)
+        with self.assertRaises(ValueError):
+            fsh.validate_browser_timeout(True)  # type: ignore[arg-type]
+
+    def test_browser_runner_rejects_missing_ca_private_key_startup_failure_and_timeout(self) -> None:
+        inv = fsh.ResourceInventory()
+        with tempfile.TemporaryDirectory() as td:
+            empty_ca_dir = Path(td) / "empty"
+            empty_ca_dir.mkdir()
+            with self.assertRaises(RuntimeError) as miss_ctx:
+                fsh.run_browser_verification_container(
+                    repo_root=REPO_ROOT,
+                    run_id="b-test-1",
+                    net_name="net-1",
+                    browser_ip="172.30.40.21",
+                    client_ca_dir=empty_ca_dir,
+                    inv=inv,
+                )
+            self.assertIn("Missing public test CA", str(miss_ctx.exception))
+            self.assertEqual(inv.images, [])
+
+            # Private key file inside CA dir must be rejected before docker build
+            bad_ca_dir = Path(td) / "bad"
+            bad_ca_dir.mkdir()
+            (bad_ca_dir / "ca.crt").write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+            (bad_ca_dir / "ca.key").write_text("secret", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as key_ctx:
+                fsh.run_browser_verification_container(
+                    repo_root=REPO_ROOT,
+                    run_id="b-test-2",
+                    net_name="net-1",
+                    browser_ip="172.30.40.21",
+                    client_ca_dir=bad_ca_dir,
+                    inv=inv,
+                )
+            self.assertIn("Private key material", str(key_ctx.exception))
+
+            # Clean CA dir: build succeeds, container startup fails -> recorded in inventory & redacted
+            good_ca_dir = Path(td) / "good"
+            good_ca_dir.mkdir()
+            (good_ca_dir / "ca.crt").write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+            inv_fail = fsh.ResourceInventory()
+            secret_tok = "c" * 64
+
+            def fake_fail_run(cmd, **kwargs):
+                if cmd[1] == "build":
+                    return subprocess.CompletedProcess(cmd, 0, "built", "")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    "[FAIL] browser crash",
+                    f"startup failed morphix_ws={secret_tok}",
+                )
+
+            with self.assertRaises(RuntimeError) as fail_ctx:
+                fsh.run_browser_verification_container(
+                    repo_root=REPO_ROOT,
+                    run_id="b-test-3",
+                    net_name="net-1",
+                    browser_ip="172.30.40.21",
+                    client_ca_dir=good_ca_dir,
+                    inv=inv_fail,
+                    secrets_to_hide=(secret_tok,),
+                    run_fn=fake_fail_run,
+                )
+            self.assertIn("failed (exit=1)", str(fail_ctx.exception))
+            self.assertNotIn(secret_tok, str(fail_ctx.exception))
+            self.assertEqual(inv_fail.images, ["morphix-fs-browser:b-test-3"])
+            self.assertEqual(inv_fail.containers, ["morphix-fs-browser-b-test-3"])
+
+            # Timeout during container run -> RuntimeError + still tracked in inventory for cleanup
+            inv_to = fsh.ResourceInventory()
+
+            def fake_timeout_run(cmd, **kwargs):
+                if cmd[1] == "build":
+                    return subprocess.CompletedProcess(cmd, 0, "built", "")
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=45)
+
+            with self.assertRaises(RuntimeError) as to_ctx:
+                fsh.run_browser_verification_container(
+                    repo_root=REPO_ROOT,
+                    run_id="b-test-4",
+                    net_name="net-1",
+                    browser_ip="172.30.40.21",
+                    client_ca_dir=good_ca_dir,
+                    inv=inv_to,
+                    timeout_seconds=45,
+                    run_fn=fake_timeout_run,
+                )
+            self.assertIn("timed out after 45s", str(to_ctx.exception))
+            self.assertEqual(inv_to.containers, ["morphix-fs-browser-b-test-4"])
+            self.assertEqual(inv_to.images, ["morphix-fs-browser:b-test-4"])
+
+    def test_parse_browser_summary_rejects_zero_cases_missing_tls_root_uid_and_failing_fixture(self) -> None:
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary("no summary line here")
+
+        # Silent skip (0 executed cases) MUST fail
+        zero_payload = json.dumps(
+            {
+                "totalCases": 0,
+                "passedCases": 0,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": True,
+                "uid": 1001,
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError) as zero_ctx:
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{zero_payload}\n")
+        self.assertIn("zero cases", str(zero_ctx.exception))
+
+        # Root UID 0 MUST fail
+        root_payload = json.dumps(
+            {
+                "totalCases": 15,
+                "passedCases": 15,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": True,
+                "uid": 0,
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{root_payload}\n")
+
+        # Missing negative TLS pass MUST fail
+        no_tls_payload = json.dumps(
+            {
+                "totalCases": 15,
+                "passedCases": 15,
+                "failedCases": 0,
+                "tlsNegativePassed": False,
+                "sandboxEnforced": True,
+                "uid": 1001,
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{no_tls_payload}\n")
+
+        # Valid summary passes parsing and deliberate failing fixture fails container check
+        with tempfile.TemporaryDirectory() as td:
+            good_ca_dir = Path(td)
+            (good_ca_dir / "ca.crt").write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+            failing_json = json.dumps(
+                {
+                    "totalCases": 15,
+                    "passedCases": 14,
+                    "failedCases": 1,
+                    "tlsNegativePassed": True,
+                    "sandboxEnforced": True,
+                    "uid": 1001,
+                    "passed": False,
+                }
+            )
+
+            def fake_soft_fail(cmd, **kwargs):
+                if cmd[1] == "build":
+                    return subprocess.CompletedProcess(cmd, 0, "ok", "")
+                # Even if runner exited 0 with passed=False, harness MUST fail!
+                return subprocess.CompletedProcess(
+                    cmd, 0, f"{fsh.BROWSER_JSON_PREFIX}{failing_json}\n", ""
+                )
+
+            with self.assertRaises(AssertionError):
+                fsh.run_browser_verification_container(
+                    repo_root=REPO_ROOT,
+                    run_id="b-test-5",
+                    net_name="net-1",
+                    browser_ip="172.30.40.21",
+                    client_ca_dir=good_ca_dir,
+                    inv=fsh.ResourceInventory(),
+                    run_fn=fake_soft_fail,
+                )
+
+    def test_partial_browser_failure_preserves_exit_and_runs_cleanup(self) -> None:
+        # Verify cleanup_inventory still cleans browser container+image alongside stack resources
+        inv = fsh.ResourceInventory(
+            containers=["c-pg", "c-fe", "morphix-fs-browser-fail1"],
+            images=["img-fe", "morphix-fs-browser:fail1"],
+            networks=["net-fail1"],
+            volumes=["vol-fail1"],
+        )
+        removed: set[tuple[str, str]] = set()
+
+        def fake_cleanup_run(cmd, **kwargs):
+            if len(cmd) >= 4 and cmd[2] == "inspect":
+                key = (cmd[1], cmd[3])
+                return subprocess.CompletedProcess(cmd, 1 if key in removed else 0, "", "")
+            if cmd[1] == "rm":
+                removed.add(("container", cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[1] == "network" and cmd[2] == "rm":
+                removed.add(("network", cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[1] == "volume" and cmd[2] == "rm":
+                removed.add(("volume", cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[1] == "rmi":
+                removed.add(("image", cmd[-1]))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        rc, leftovers = fsh.cleanup_inventory(inv, run_fn=fake_cleanup_run)
+        self.assertEqual(rc, 0)
+        self.assertEqual(leftovers, [])
+        self.assertIn(("container", "morphix-fs-browser-fail1"), removed)
+        self.assertIn(("image", "morphix-fs-browser:fail1"), removed)
+        # Primary browser failure exit code 1 preserved even when cleanup succeeds
+        self.assertEqual(fe_docker.combine_exit_codes(1, rc), 1)
+
+    def test_parse_browser_summary_rejects_incomplete_viewports_and_accepts_complete_run(self) -> None:
+        def _cases(n: int) -> list[dict[str, object]]:
+            return [{"name": f"case-{i}", "passed": True} for i in range(1, n + 1)]
+
+        # Missing mobile viewport MUST fail even if passed=True
+        missing_mobile = json.dumps(
+            {
+                "totalCases": 8,
+                "passedCases": 8,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": True,
+                "uid": 1001,
+                "viewports": [{"viewport": "1280x800", "cases": _cases(7)}],
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{missing_mobile}\n")
+
+        # Incomplete mobile cases (6 instead of 7) MUST fail even if totalCases claimed 15
+        short_mobile = json.dumps(
+            {
+                "totalCases": 15,
+                "passedCases": 15,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": True,
+                "uid": 1001,
+                "viewports": [
+                    {"viewport": "1280x800", "cases": _cases(7)},
+                    {"viewport": "375x812", "cases": _cases(6)},
+                ],
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError) as short_ctx:
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{short_mobile}\n")
+        self.assertIn("375x812", str(short_ctx.exception))
+
+        # Malformed JSON and disabled sandbox MUST fail
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{{bad-json\n")
+        no_sandbox = json.dumps(
+            {
+                "totalCases": 15,
+                "passedCases": 15,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": False,
+                "uid": 1001,
+                "viewports": [
+                    {"viewport": "1280x800", "cases": _cases(7)},
+                    {"viewport": "375x812", "cases": _cases(7)},
+                ],
+                "passed": True,
+            }
+        )
+        with self.assertRaises(AssertionError):
+            fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{no_sandbox}\n")
+
+        # Complete 15/15 summary (1 TLS + 7 desktop + 7 mobile) passes
+        complete = json.dumps(
+            {
+                "totalCases": 15,
+                "passedCases": 15,
+                "failedCases": 0,
+                "tlsNegativePassed": True,
+                "sandboxEnforced": True,
+                "uid": 1001,
+                "viewports": [
+                    {"viewport": "1280x800", "cases": _cases(7)},
+                    {"viewport": "375x812", "cases": _cases(7)},
+                ],
+                "passed": True,
+            }
+        )
+        parsed = fsh.parse_browser_verify_summary(f"{fsh.BROWSER_JSON_PREFIX}{complete}\n")
+        self.assertEqual(parsed["passedCases"], 15)
+        self.assertTrue(parsed["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()
