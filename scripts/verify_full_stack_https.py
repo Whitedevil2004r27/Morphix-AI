@@ -64,6 +64,14 @@ DEFAULT_HTTP_TIMEOUT = 12.0
 NGINX_FAIL_TIMEOUT_WAIT = 11.0
 EXPECTED_NGINX_UID = 101
 EXPECTED_API_UID = 10001
+DEFAULT_BROWSER_TIMEOUT = 300
+BROWSER_VERIFY_DIR_REL = Path("scripts") / "browser_https_verify"
+BROWSER_JSON_PREFIX = "BROWSER_VERIFY_JSON="
+EXPECTED_BROWSER_VIEWPORTS: tuple[str, ...] = ("1280x800", "375x812")
+EXPECTED_BROWSER_CASES_PER_VIEWPORT = 7
+EXPECTED_BROWSER_TOTAL_CASES = (
+    len(EXPECTED_BROWSER_VIEWPORTS) * EXPECTED_BROWSER_CASES_PER_VIEWPORT + 1
+)
 
 DISABLED_AI_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/media"),
@@ -105,6 +113,297 @@ def validate_session_limit(limit: int) -> int:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 2 or limit > 30:
         raise ValueError("Invalid --session-limit: must be an integer between 2 and 30")
     return limit
+
+
+def validate_browser_timeout(timeout_seconds: int) -> int:
+    if (
+        not isinstance(timeout_seconds, int)
+        or isinstance(timeout_seconds, bool)
+        or timeout_seconds < 30
+        or timeout_seconds > 900
+    ):
+        raise ValueError("Invalid --browser-timeout: must be an integer between 30 and 900 seconds")
+    return timeout_seconds
+
+
+def validate_browser_runner_inputs(repo_root: Path) -> dict[str, Any]:
+    """Docker-free verification of the isolated headless browser runner package."""
+    runner_dir = repo_root / BROWSER_VERIFY_DIR_REL
+    required = (
+        "Dockerfile",
+        "Dockerfile.dockerignore",
+        "package.json",
+        "package-lock.json",
+        "seccomp_profile.json",
+        "studio_browser_verify.mjs",
+        "studio_browser_verify.test.mjs",
+    )
+    missing = [name for name in required if not (runner_dir / name).is_file()]
+    if missing:
+        raise AssertionError(
+            "Missing isolated browser verifier file(s): " + ", ".join(missing)
+        )
+
+    dockerfile_text = (runner_dir / "Dockerfile").read_text(encoding="utf-8")
+    if "@sha256:" not in dockerfile_text:
+        raise AssertionError("Browser runner Dockerfile must pin base image with @sha256 digest")
+    if "USER pwuser" not in dockerfile_text:
+        raise AssertionError("Browser runner Dockerfile must run as non-root USER pwuser")
+    if "--no-sandbox" in dockerfile_text or "ignoreHTTPSErrors" in dockerfile_text:
+        raise AssertionError("Browser runner Dockerfile must not disable TLS or sandboxing")
+
+    ignore_rules = [
+        ln.strip()
+        for ln in (runner_dir / "Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not ignore_rules or ignore_rules[0] != "*":
+        raise AssertionError("Browser runner Dockerfile.dockerignore must start with '*'")
+
+    pkg = json.loads((runner_dir / "package.json").read_text(encoding="utf-8"))
+    pw_ver = pkg.get("dependencies", {}).get("playwright-core")
+    if not isinstance(pw_ver, str) or not re.fullmatch(r"\d+\.\d+\.\d+", pw_ver):
+        raise AssertionError(
+            f"Browser runner package.json must pin exact playwright-core version, got {pw_ver!r}"
+        )
+    if (
+        "playwright-core install --with-deps chromium" not in dockerfile_text
+        and f":v{pw_ver}-" not in dockerfile_text
+    ):
+        raise AssertionError(
+            f"Browser runner Dockerfile must install Chromium via playwright-core or match Playwright tag {pw_ver}"
+        )
+    if "libnss3-tools" not in dockerfile_text:
+        raise AssertionError("Browser runner Dockerfile must install libnss3-tools for disposable NSS CA trust")
+
+    lock_data = json.loads((runner_dir / "package-lock.json").read_text(encoding="utf-8"))
+    lock_pw = lock_data.get("packages", {}).get("node_modules/playwright-core", {}).get("version")
+    if lock_pw != pw_ver:
+        raise AssertionError(
+            f"Browser runner package-lock.json playwright-core version ({lock_pw!r}) != {pw_ver!r}"
+        )
+
+    seccomp = json.loads((runner_dir / "seccomp_profile.json").read_text(encoding="utf-8"))
+    if "defaultAction" not in seccomp or not isinstance(seccomp.get("syscalls"), list):
+        raise AssertionError("Browser runner seccomp_profile.json is malformed")
+
+    script_text = (runner_dir / "studio_browser_verify.mjs").read_text(encoding="utf-8")
+    if "ignoreHTTPSErrors: true" in script_text or "--no-sandbox" in script_text:
+        raise AssertionError("Browser verifier script must never disable TLS checks or sandboxing")
+
+    return {
+        "runner_files": len(required),
+        "playwright_core_version": pw_ver,
+    }
+
+
+def parse_browser_verify_summary(stdout: str) -> dict[str, Any]:
+    """Extract and validate structured JSON summary from studio_browser_verify.mjs output."""
+    summary_line = None
+    for raw in stdout.splitlines():
+        if raw.startswith(BROWSER_JSON_PREFIX):
+            summary_line = raw[len(BROWSER_JSON_PREFIX) :].strip()
+    if not summary_line:
+        raise AssertionError("Browser runner output missing structured BROWSER_VERIFY_JSON summary")
+    try:
+        data = json.loads(summary_line)
+    except json.JSONDecodeError as exc:
+        raise AssertionError("Browser runner emitted invalid BROWSER_VERIFY_JSON payload") from exc
+    if not isinstance(data, dict):
+        raise TypeError("Browser runner summary payload must be a JSON object")
+
+    total = data.get("totalCases")
+    passed = data.get("passedCases")
+    failed = data.get("failedCases")
+    if not isinstance(total, int) or total <= 0:
+        raise AssertionError(
+            f"Requested browser run executed zero cases (totalCases={total!r}); refusing silent skip"
+        )
+    if not isinstance(passed, int) or not isinstance(failed, int) or passed + failed != total:
+        raise AssertionError(
+            f"Inconsistent browser case counts: passed={passed!r}, failed={failed!r}, total={total!r}"
+        )
+    if data.get("tlsNegativePassed") is not True:
+        raise AssertionError("Browser runner did not confirm negative TLS rejection without test CA")
+    if data.get("sandboxEnforced") is not True:
+        raise AssertionError("Browser runner did not confirm Chromium sandbox enforcement")
+    if data.get("uid") == 0:
+        raise AssertionError("Browser runner reported forbidden root UID 0")
+    viewports = data.get("viewports")
+    if viewports is not None and not isinstance(viewports, list):
+        raise AssertionError("Browser runner summary 'viewports' must be a list")
+
+    if data.get("passed") is True:
+        if failed != 0 or total != EXPECTED_BROWSER_TOTAL_CASES or passed != EXPECTED_BROWSER_TOTAL_CASES:
+            raise AssertionError(
+                f"Browser runner claimed passed=True with incomplete totals "
+                f"(passed={passed}, failed={failed}, total={total}, expected={EXPECTED_BROWSER_TOTAL_CASES})"
+            )
+        if not isinstance(viewports, list):
+            raise AssertionError("Browser runner claimed passed=True without viewport results")
+        by_vp: dict[str, dict[str, Any]] = {}
+        for vp_entry in viewports:
+            if not isinstance(vp_entry, dict) or not isinstance(vp_entry.get("viewport"), str):
+                raise TypeError("Browser runner emitted malformed viewport entry")
+            by_vp[vp_entry["viewport"]] = vp_entry
+        for req_vp in EXPECTED_BROWSER_VIEWPORTS:
+            if req_vp not in by_vp:
+                raise AssertionError(f"Browser runner missing required viewport '{req_vp}'")
+            cases = by_vp[req_vp].get("cases")
+            if not isinstance(cases, list) or len(cases) != EXPECTED_BROWSER_CASES_PER_VIEWPORT:
+                got_n = len(cases) if isinstance(cases, list) else repr(cases)
+                raise AssertionError(
+                    f"Browser runner viewport '{req_vp}' executed {got_n} cases "
+                    f"(expected {EXPECTED_BROWSER_CASES_PER_VIEWPORT})"
+                )
+            if not all(isinstance(c, dict) and c.get("passed") is True for c in cases):
+                raise AssertionError(
+                    f"Browser runner viewport '{req_vp}' reported passing summary despite non-passing case"
+                )
+    return data
+
+
+def run_browser_verification_container(
+    *,
+    repo_root: Path,
+    run_id: str,
+    net_name: str,
+    browser_ip: str,
+    client_ca_dir: Path,
+    inv: ResourceInventory,
+    timeout_seconds: int = DEFAULT_BROWSER_TIMEOUT,
+    secrets_to_hide: tuple[str, ...] = (),
+    run_fn: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> dict[str, Any]:
+    """Build and execute the isolated non-root Playwright HTTPS browser verifier on `net_name`."""
+    ca_file = client_ca_dir / "ca.crt"
+    if not ca_file.is_file():
+        raise RuntimeError(f"Missing public test CA certificate for browser verification: {ca_file}")
+    if any(p.suffix.lower() == ".key" for p in client_ca_dir.iterdir()):
+        raise RuntimeError("Private key material detected inside browser CA mount directory")
+
+    runner_dir = repo_root / BROWSER_VERIFY_DIR_REL
+    seccomp_path = runner_dir / "seccomp_profile.json"
+    if not seccomp_path.is_file():
+        raise RuntimeError(f"Missing browser runner seccomp profile: {seccomp_path}")
+
+    img_browser = f"morphix-fs-browser:{run_id}"
+    c_browser = f"morphix-fs-browser-{run_id}"
+
+    build_env = os.environ.copy()
+    build_env["DOCKER_BUILDKIT"] = "1"
+    inv.images.append(img_browser)
+    build_timeout = 600
+    try:
+        build_proc = run_fn(
+            [
+                "docker",
+                "build",
+                "-f",
+                str(runner_dir / "Dockerfile"),
+                "-t",
+                img_browser,
+                str(runner_dir),
+            ],
+            cwd=repo_root,
+            env=build_env,
+            capture_output=True,
+            text=True,
+            timeout=build_timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"docker build browser verifier image timed out after {build_timeout}s"
+        ) from None
+    if build_proc.returncode != 0:
+        detail = redact_output(build_proc.stderr or build_proc.stdout, secrets_to_hide)
+        raise RuntimeError(
+            f"docker build browser verifier image failed (exit={build_proc.returncode}): {detail}"
+        )
+
+    inv.containers.append(c_browser)
+    cmd = [
+        "docker",
+        "run",
+        "--name",
+        c_browser,
+        "--network",
+        net_name,
+        "--ip",
+        browser_ip,
+        "--shm-size=1g",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:size=512m,nosuid,nodev",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--security-opt",
+        f"seccomp={seccomp_path}",
+        "-v",
+        f"{client_ca_dir}:/etc/morphix/test-ca:ro",
+        img_browser,
+        "--origin",
+        ALLOWED_ORIGIN,
+        "--ca-cert",
+        "/etc/morphix/test-ca/ca.crt",
+        "--run-id",
+        run_id,
+    ]
+    try:
+        proc = run_fn(
+            cmd,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Packaged HTTPS browser verification timed out after {timeout_seconds}s"
+        ) from None
+
+    # Emit sanitized runner output lines without exposing raw secrets
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith(BROWSER_JSON_PREFIX):
+            continue
+        if line.strip():
+            print(redact_output(line, secrets_to_hide))
+
+    parsed_summary: dict[str, Any] | None = None
+    with contextlib.suppress(AssertionError, TypeError):
+        parsed_summary = parse_browser_verify_summary(proc.stdout or "")
+    if parsed_summary is not None:
+        print(
+            f"FULL_STACK_HTTPS_BROWSER_SUMMARY: "
+            f"{parsed_summary['passedCases']}/{parsed_summary['totalCases']} browser cases passed "
+            f"(playwright-core={parsed_summary.get('playwrightVersion')}, "
+            f"chromium={parsed_summary.get('chromiumVersion')}, "
+            f"uid={parsed_summary.get('uid')})"
+        )
+        for vp in parsed_summary.get("viewports", []):
+            print(
+                f"BROWSER_ROUTE_TABLE[{vp['viewport']}][primary]="
+                f"{json.dumps(vp.get('routeTablePrimary', []))}"
+            )
+            print(
+                f"BROWSER_ROUTE_TABLE[{vp['viewport']}][isolated]="
+                f"{json.dumps(vp.get('routeTableIsolated', []))}"
+            )
+
+    if proc.returncode != 0:
+        detail = redact_output(proc.stderr or proc.stdout, secrets_to_hide)
+        raise RuntimeError(
+            f"Packaged HTTPS browser verification failed (exit={proc.returncode}): {detail}"
+        )
+
+    summary = parsed_summary if parsed_summary is not None else parse_browser_verify_summary(proc.stdout or "")
+    if not summary.get("passed"):
+        raise AssertionError(
+            f"Browser verifier reported failure: {summary.get('passedCases')}/{summary.get('totalCases')} passed"
+        )
+    return summary
 
 
 def redact_output(text: str | None, extra_secrets: tuple[str, ...] = ()) -> str:
@@ -201,7 +500,7 @@ def assert_secure_session_cookie(set_cookies: list[str], *, cookie_name: str = "
     return val
 
 
-def validate_static_stack(repo_root: Path) -> dict[str, Any]:
+def validate_static_stack(repo_root: Path, *, include_browser: bool = False) -> dict[str, Any]:
     """Docker-free verification of all tracked files required for the full-stack HTTPS test."""
     fe_sources = fe_docker.validate_dockerfile_inputs(repo_root, require_git_tracked=True)
     cp_df = repo_root / "deploy" / "Dockerfile.control-plane"
@@ -258,11 +557,14 @@ def validate_static_stack(repo_root: Path) -> dict[str, Any]:
         if required_token not in nginx_text:
             raise AssertionError(f"deploy/nginx.conf missing expected directive: {required_token}")
 
-    return {
+    result: dict[str, Any] = {
         "frontend_copy_inputs": len(fe_sources),
         "control_plane_copy_inputs": len(cp_sources),
         "required_files": len(required_files),
     }
+    if include_browser:
+        result["browser_runner"] = validate_browser_runner_inputs(repo_root)
+    return result
 
 
 def _check_required_tools() -> None:
@@ -1141,10 +1443,19 @@ def cleanup_inventory(
     return rc, leftovers
 
 
-def run_live_full_stack(repo_root: Path, run_id: str, *, session_limit: int = 4) -> int:
+def run_live_full_stack(
+    repo_root: Path,
+    run_id: str,
+    *,
+    session_limit: int = 4,
+    run_browser: bool = False,
+    browser_timeout: int = DEFAULT_BROWSER_TIMEOUT,
+) -> int:
     """Orchestrate the full-stack HTTPS container suite and clean up all run-owned resources."""
     validate_run_id(run_id)
     validate_session_limit(session_limit)
+    if run_browser:
+        validate_browser_timeout(browser_timeout)
     _check_required_tools()
 
     inv = ResourceInventory()
@@ -1170,11 +1481,17 @@ def run_live_full_stack(repo_root: Path, run_id: str, *, session_limit: int = 4)
     primary_rc = 1
     try:
         # 1. Static validation first
-        static_info = validate_static_stack(repo_root)
+        static_info = validate_static_stack(repo_root, include_browser=run_browser)
         print(
             f"[PASS] Static clean-checkout validation: "
             f"fe_inputs={static_info['frontend_copy_inputs']}, "
             f"cp_inputs={static_info['control_plane_copy_inputs']}"
+            + (
+                f", browser_runner_files={static_info['browser_runner']['runner_files']}"
+                f" (playwright-core@{static_info['browser_runner']['playwright_core_version']})"
+                if run_browser
+                else ""
+            )
         )
 
         # 2. Temporary workspace for ephemeral certs and valkey config
@@ -1590,7 +1907,49 @@ def run_live_full_stack(repo_root: Path, run_id: str, *, session_limit: int = 4)
         passed = sum(1 for _, ok, _ in scenario_results if ok)
         total = len(scenario_results)
         print(f"FULL_STACK_HTTPS_SUMMARY: {passed}/{total} scenarios passed")
-        primary_rc = 0 if passed == total else 1
+        protocol_ok = passed == total
+
+        if run_browser:
+            if not protocol_ok:
+                print(
+                    "[FAIL] Skipping requested browser suite because protocol scenarios failed",
+                    file=sys.stderr,
+                )
+                primary_rc = 1
+            else:
+                # Confirm both API replicas, Valkey, and HTTPS health are ready before browser run
+                svc_tests.wait_container_healthy(c_b1, deadline_seconds=90)
+                svc_tests.wait_container_healthy(c_b2, deadline_seconds=90)
+                svc_orch.wait_valkey_ready(c_vk, valkey_pass, deadline_seconds=30)
+                r_pre_browser = safe_read_retry(
+                    lambda: requester("GET", "/api/v1/health"),
+                    retry_statuses=(502, 503, 504),
+                    deadline_seconds=30.0,
+                )
+                pre_h = parse_json_response(
+                    r_pre_browser,
+                    expected_status=200,
+                    context="pre-browser GET /api/v1/health readiness",
+                )
+                if pre_h.get("mode") != "control_plane" or pre_h.get("database") != "ok":
+                    raise AssertionError(
+                        f"Pre-browser health check failed contract: {pre_h!r}"
+                    )
+
+                browser_summary = run_browser_verification_container(
+                    repo_root=repo_root,
+                    run_id=run_id,
+                    net_name=net_name,
+                    browser_ip=f"{prefix}.21",
+                    client_ca_dir=client_ca_dir,
+                    inv=inv,
+                    timeout_seconds=browser_timeout,
+                    secrets_to_hide=tuple(secret_list),
+                )
+                primary_rc = 0 if browser_summary.get("passed") else 1
+        else:
+            primary_rc = 0 if protocol_ok else 1
+
         if primary_rc != 0:
             svc_orch.print_sanitized_diagnostics([c_fe, c_b1, c_b2, c_vk, c_pg], secret_list)
     except KeyboardInterrupt:
@@ -1634,6 +1993,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Shared Valkey session creation rate limit per minute (2-30)",
     )
     parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Opt-in: after the 7 direct protocol scenarios pass, run the isolated headless browser suite over HTTPS",
+    )
+    parser.add_argument(
+        "--browser-timeout",
+        type=int,
+        default=DEFAULT_BROWSER_TIMEOUT,
+        help="Maximum runtime in seconds for the isolated browser suite (30-900, default 300)",
+    )
+    parser.add_argument(
         "--static-only",
         action="store_true",
         help="Validate tracked full-stack Dockerfiles, ignore files, and nginx.conf without Docker",
@@ -1651,6 +2021,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         validate_run_id(args.run_id)
         validate_session_limit(args.session_limit)
+        if args.browser:
+            validate_browser_timeout(args.browser_timeout)
         repo_root = Path(args.repo_root).resolve()
         if not repo_root.is_dir():
             raise ValueError(f"--repo-root is not a directory: {repo_root}")
@@ -1660,12 +2032,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.static_only:
         try:
-            info = validate_static_stack(repo_root)
+            info = validate_static_stack(repo_root, include_browser=args.browser)
+            extra = ""
+            if args.browser:
+                br = info["browser_runner"]
+                extra = (
+                    f", browser_runner_files={br['runner_files']}, "
+                    f"playwright_core={br['playwright_core_version']}"
+                )
             print(
                 f"[PASS] Full-stack static validation OK: "
                 f"fe_inputs={info['frontend_copy_inputs']}, "
                 f"cp_inputs={info['control_plane_copy_inputs']}, "
-                f"required_files={info['required_files']}"
+                f"required_files={info['required_files']}{extra}"
             )
             return 0
         except Exception as exc:  # noqa: BLE001
@@ -1673,7 +2052,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     try:
-        return run_live_full_stack(repo_root, args.run_id, session_limit=args.session_limit)
+        return run_live_full_stack(
+            repo_root,
+            args.run_id,
+            session_limit=args.session_limit,
+            run_browser=args.browser,
+            browser_timeout=args.browser_timeout,
+        )
     except RuntimeError as exc:
         print(f"[FAIL] {redact_output(str(exc))}", file=sys.stderr)
         return 1
