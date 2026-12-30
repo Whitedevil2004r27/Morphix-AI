@@ -1,0 +1,85 @@
+# Morphix AI — Render Free Private Staging Blueprint (₹0 Budget)
+# Deploy ONLY after owner approval and Neon PostgreSQL + Cloudflare Access provisioning.
+# Never commit real secrets, DSNs, or tokens. All sensitive vars use `sync: false`.
+
+services:
+  - type: web
+    name: morphix-staging-control-plane
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile.control-plane
+    dockerContext: .
+    plan: free
+    autoDeploy: false
+    healthCheckPath: /api/v1/livez
+    envVars:
+      - key: MORPHIX_DEPLOYMENT_PROFILE
+        value: public
+      - key: MORPHIX_PUBLIC_AI_ENABLED
+        value: "false"
+      - key: MORPHIX_DEPLOYMENT_APPROVED
+        value: "false"
+      - key: MORPHIX_PRODUCTION_CONFIG_VERIFIED
+        value: "false"
+      - key: MORPHIX_ABUSE_REPORTING_ENABLED
+        value: "true"
+      - key: MORPHIX_WORKER_MODE
+        value: external
+      - key: MORPHIX_STORAGE_BACKEND
+        value: local
+      - key: MORPHIX_STORAGE
+        value: /tmp/morphix-storage
+      - key: MORPHIX_STRICT_SESSIONS
+        value: "true"
+      - key: MORPHIX_SESSION_COOKIE_ENABLED
+        value: "true"
+      - key: MORPHIX_SESSION_COOKIE_SECURE
+        value: "true"
+      - key: MORPHIX_SESSION_COOKIE_SAMESITE
+        value: strict
+      - key: MORPHIX_SESSION_TTL_HOURS
+        value: "48"
+      - key: MORPHIX_RETENTION_HOURS
+        value: "24"
+      # Fail-closed API-level private staging authorization (defense-in-depth):
+      # Requires BOTH the server-side Cloudflare Pages edge secret AND a valid
+      # Cloudflare Access RS256 JWT (prevents direct *.onrender.com bypass).
+      - key: MORPHIX_STAGING_AUTH_MODE
+        value: both
+      # Single-instance Render Free: use bounded in-process sliding-window rate limiter
+      # to stay ₹0 without adding an external Redis dependency.
+      - key: MORPHIX_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: MORPHIX_RATE_LIMIT_BACKEND
+        value: memory
+      - key: MORPHIX_RATE_LIMIT_FAIL_CLOSED
+        value: "true"
+      - key: MORPHIX_RATE_LIMIT_REQUESTS_PER_MIN
+        value: "120"
+      - key: MORPHIX_RATE_LIMIT_SESSIONS_PER_MIN
+        value: "15"
+      # Neon PostgreSQL serverless-friendly pool settings (allows 5-min auto-suspend)
+      - key: MORPHIX_DB_POOL_MIN_SIZE
+        value: "0"
+      - key: MORPHIX_DB_POOL_MAX_SIZE
+        value: "5"
+      - key: MORPHIX_DB_CONNECT_TIMEOUT_SECONDS
+        value: "15"
+      - key: MORPHIX_DB_STATEMENT_TIMEOUT_MS
+        value: "10000"
+      # Secret / environment-specific values entered ONLY in the Render dashboard:
+      - key: MORPHIX_ORIGINS
+        sync: false
+      - key: MORPHIX_ALLOWED_HOSTS
+        sync: false
+      - key: MORPHIX_TRUSTED_PROXIES
+        sync: false
+      - key: MORPHIX_DATABASE_URL
+        sync: false
+      - key: MORPHIX_STAGING_EDGE_SECRET
+        sync: false
+      - key: MORPHIX_CF_ACCESS_TEAM_DOMAIN
+        sync: false
+      - key: MORPHIX_CF_ACCESS_AUD
+        sync: false
+      - key: MORPHIX_CF_ACCESS_ALLOWED_EMAILS
+        sync: false

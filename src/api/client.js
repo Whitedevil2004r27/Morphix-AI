@@ -1,5 +1,5 @@
 const base = (
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1"
+  import.meta.env?.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1"
 ).replace(/\/+$/, "");
 export class ApiError extends Error {
   constructor(message, status = 0, code = "network", fields = []) {
@@ -40,8 +40,9 @@ function key() {
   }
   return existing;
 }
-let workspaceKey = key();
+let workspaceKey = typeof window !== "undefined" ? key() : null;
 export async function workspaceId() {
+  if (!workspaceKey) workspaceKey = key();
   const hash = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(workspaceKey),
@@ -77,16 +78,23 @@ export async function revokeAnonymousSession({
 export function readAnonymousSession(signal) {
   return request("/session", { signal });
 }
-function resolveApiTarget(path) {
-  const isRelative = base.startsWith("/");
+export function resolveApiTarget(
+  path,
+  {
+    apiBase = base,
+    pageOrigin = window.location.origin,
+    pageProtocol = window.location.protocol,
+  } = {},
+) {
+  const isRelative = apiBase.startsWith("/");
   const target = isRelative
-    ? new URL(base + path, window.location.origin)
-    : new URL(base + path);
+    ? new URL(apiBase + path, pageOrigin)
+    : new URL(apiBase + path);
   const loopback = ["localhost", "127.0.0.1"].includes(target.hostname);
   const sameOriginHttps =
-    window.location.protocol === "https:" &&
+    pageProtocol === "https:" &&
     target.protocol === "https:" &&
-    (isRelative || target.origin === window.location.origin);
+    target.origin === pageOrigin;
   if (
     target.username ||
     target.password ||
@@ -99,7 +107,10 @@ function resolveApiTarget(path) {
       "invalid_url",
     );
   }
-  return target;
+  return { target, sameOriginHttps };
+}
+export function fetchCredentialsForTarget({ sameOriginHttps }) {
+  return sameOriginHttps ? "same-origin" : "omit";
 }
 export async function request(
   path,
@@ -115,9 +126,11 @@ export async function request(
     _retried = false,
   } = {},
 ) {
-  const target = resolveApiTarget(path);
+  const resolved = resolveApiTarget(path);
+  const { target, sameOriginHttps } = resolved;
   const reqHeaders = { ...headers };
   if (privateRoute) {
+    if (!workspaceKey) workspaceKey = key();
     if (localStorage.getItem("morphix.workspace.v1") !== workspaceKey)
       throw new ApiError("Workspace changed. Reload before continuing.", 401);
     reqHeaders["X-Workspace-Key"] = workspaceKey;
@@ -137,6 +150,7 @@ export async function request(
       return await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open(method, target);
+        xhr.withCredentials = sameOriginHttps;
         xhr.responseType = "json";
         const abort = () => xhr.abort();
         if (signal?.aborted) {
@@ -175,7 +189,7 @@ export async function request(
       headers: reqHeaders,
       body: payload,
       redirect: "error",
-      credentials: "omit",
+      credentials: fetchCredentialsForTarget(resolved),
       cache: "no-store",
     });
     if (
@@ -210,6 +224,16 @@ export async function request(
         error?.code || "http",
         error?.fields,
       );
+    }
+    if (!binary && !stream && res.status !== 204) {
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (!contentType.includes("application/json")) {
+        throw new ApiError(
+          "Unexpected non-JSON response from API.",
+          res.status,
+          "invalid_response",
+        );
+      }
     }
     const data =
       res.status === 204

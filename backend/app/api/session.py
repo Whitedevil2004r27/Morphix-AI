@@ -57,5 +57,11 @@ def delete_session(
         raise HTTPException(422, "Set confirm to DELETE when deleting workspace data.")
     result = revoke_session(cfg, owner, delete_data=delete_data)
     if cfg.session_cookie_enabled:
-        response.delete_cookie(key=cfg.session_cookie_name, path="/api/v1")
+        response.delete_cookie(
+            key=cfg.session_cookie_name,
+            path="/api/v1",
+            secure=cfg.session_cookie_secure,
+            httponly=True,
+            samesite=cfg.session_cookie_samesite,
+        )
     return result

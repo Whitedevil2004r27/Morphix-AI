@@ -187,7 +187,7 @@ class PostgresCompatConn:
 
 
 class PostgresConnectionPool:
-    """Thin wrapper around optional `psycopg_pool.ConnectionPool` with statement timeouts."""
+    """Thin wrapper around optional `psycopg_pool.ConnectionPool` with Neon/PgBouncer safety."""
 
     def __init__(
         self,
@@ -196,9 +196,12 @@ class PostgresConnectionPool:
         min_size: int = 1,
         max_size: int = 10,
         statement_timeout_ms: int = 10000,
+        connect_timeout_seconds: int = 15,
+        prepare_threshold: int | None = None,
         require_tls: bool = False,
     ):
         self.info = validate_postgres_dsn(dsn, require_tls=require_tls)
+        self._statement_timeout_ms = int(statement_timeout_ms)
         try:
             import psycopg  # type: ignore[import-not-found]
             from psycopg_pool import ConnectionPool  # type: ignore[import-not-found]
@@ -207,20 +210,31 @@ class PostgresConnectionPool:
                 "PostgreSQL runtime requires optional 'psycopg[binary]' and 'psycopg-pool' packages."
             ) from exc
         self._psycopg = psycopg
+        is_pooler = "-pooler" in (self.info.get("host") or "").lower()
+        conn_kwargs: dict = {
+            "connect_timeout": int(connect_timeout_seconds),
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
+            # Keep startup options PgBouncer/Neon-pooler safe (no `statement_timeout`
+            # in startup packet, which Neon `-pooler` rejects; enforced via SET LOCAL).
+            "options": "-c timezone=UTC",
+        }
+        if prepare_threshold is not None:
+            conn_kwargs["prepare_threshold"] = int(prepare_threshold)
+        elif is_pooler:
+            conn_kwargs["prepare_threshold"] = None
+        self._conn_kwargs = dict(conn_kwargs)
         self._pool = ConnectionPool(
             conninfo=dsn,
             min_size=min_size,
             max_size=max_size,
+            timeout=float(connect_timeout_seconds),
+            max_idle=120.0,
             open=True,
             check=ConnectionPool.check_connection,
-            kwargs={
-                "connect_timeout": 5,
-                "keepalives": 1,
-                "keepalives_idle": 30,
-                "keepalives_interval": 10,
-                "keepalives_count": 3,
-                "options": f"-c statement_timeout={int(statement_timeout_ms)} -c timezone=UTC",
-            },
+            kwargs=conn_kwargs,
         )
 
     @contextmanager
@@ -229,6 +243,7 @@ class PostgresConnectionPool:
             try:
                 if not write:
                     conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute(f"SET LOCAL statement_timeout = {self._statement_timeout_ms}")
                 yield PostgresCompatConn(conn)
                 conn.commit()
             except BaseException:
@@ -247,17 +262,21 @@ class PostgresConnectionPool:
 
 
 _POOL_LOCK = threading.Lock()
-_POOLS: dict[tuple[str, int, int, int, bool], PostgresConnectionPool] = {}
+_POOLS: dict[tuple, PostgresConnectionPool] = {}
 
 
 def get_postgres_pool(cfg) -> PostgresConnectionPool:
     """Return a cached PostgreSQL connection pool for `cfg`."""
     require_tls = cfg.deployment_profile == "public"
+    connect_timeout = int(getattr(cfg, "db_connect_timeout_seconds", 15))
+    prepare_threshold = getattr(cfg, "db_prepare_threshold", None)
     key = (
         str(cfg.database_url),
         int(cfg.db_pool_min_size),
         int(cfg.db_pool_max_size),
         int(cfg.db_statement_timeout_ms),
+        connect_timeout,
+        prepare_threshold,
         require_tls,
     )
     with _POOL_LOCK:
@@ -268,6 +287,8 @@ def get_postgres_pool(cfg) -> PostgresConnectionPool:
                 min_size=cfg.db_pool_min_size,
                 max_size=cfg.db_pool_max_size,
                 statement_timeout_ms=cfg.db_statement_timeout_ms,
+                connect_timeout_seconds=connect_timeout,
+                prepare_threshold=prepare_threshold,
                 require_tls=require_tls,
             )
             _POOLS[key] = pool
@@ -282,6 +303,107 @@ def close_postgres_pools() -> None:
             except Exception:
                 pass
         _POOLS.clear()
+
+
+def pg_apply_schema(target_dsn: str, *, require_tls: bool = False, note: str = "") -> dict:
+    """Apply PostgreSQL Schema 31 DDL idempotently and record version in `schema_migrations`.
+
+    Intended to be executed ONLY with the migrator/owner role (e.g., Neon `neondb_owner`),
+    never by the least-privilege runtime `morphix_app` role.
+    """
+    from .database import CURRENT_SCHEMA_VERSION
+
+    ddl = Path(__file__).with_name("models").joinpath("postgres_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    pool = PostgresConnectionPool(
+        target_dsn,
+        min_size=0,
+        max_size=2,
+        connect_timeout_seconds=15,
+        require_tls=require_tls,
+    )
+    try:
+        with pool.connection(write=True) as conn:
+            conn._conn.execute(ddl)
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS schema_migrations (
+                       version INTEGER PRIMARY KEY,
+                       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                       note TEXT NOT NULL DEFAULT ''
+                   )"""
+            )
+            conn.execute(
+                """INSERT INTO schema_migrations (version, note)
+                   VALUES (?, ?)
+                   ON CONFLICT (version) DO NOTHING""",
+                (CURRENT_SCHEMA_VERSION, note or "schema_31_baseline"),
+            )
+            tables = [
+                r["table_name"]
+                for r in conn.execute(
+                    """SELECT table_name FROM information_schema.tables
+                       WHERE table_schema='public' AND table_type='BASE TABLE'
+                       ORDER BY table_name"""
+                ).fetchall()
+            ]
+            versions = [
+                int(r["version"])
+                for r in conn.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version ASC"
+                ).fetchall()
+            ]
+    finally:
+        pool.close()
+    return {
+        "ok": len(tables) >= 32 and CURRENT_SCHEMA_VERSION in versions,
+        "target": redact_dsn(target_dsn),
+        "schema_version": CURRENT_SCHEMA_VERSION,
+        "applied_versions": versions,
+        "table_count": len(tables),
+    }
+
+
+def pg_verify_schema(target_dsn: str, *, require_tls: bool = False) -> dict:
+    """Read-only verification of PostgreSQL tables and `schema_migrations` version."""
+    from .database import CURRENT_SCHEMA_VERSION
+
+    pool = PostgresConnectionPool(
+        target_dsn,
+        min_size=0,
+        max_size=2,
+        connect_timeout_seconds=15,
+        require_tls=require_tls,
+    )
+    try:
+        with pool.connection(write=False) as conn:
+            tables = [
+                r["table_name"]
+                for r in conn.execute(
+                    """SELECT table_name FROM information_schema.tables
+                       WHERE table_schema='public' AND table_type='BASE TABLE'
+                       ORDER BY table_name"""
+                ).fetchall()
+            ]
+            has_migrations = "schema_migrations" in tables
+            versions: list[int] = []
+            if has_migrations:
+                versions = [
+                    int(r["version"])
+                    for r in conn.execute(
+                        "SELECT version FROM schema_migrations ORDER BY version ASC"
+                    ).fetchall()
+                ]
+    finally:
+        pool.close()
+    return {
+        "ok": len(tables) >= 32 and (not has_migrations or CURRENT_SCHEMA_VERSION in versions),
+        "target": redact_dsn(target_dsn),
+        "expected_schema_version": CURRENT_SCHEMA_VERSION,
+        "has_schema_migrations": has_migrations,
+        "applied_versions": versions,
+        "table_count": len(tables),
+    }
 
 
 def pg_initialize(cfg) -> None:

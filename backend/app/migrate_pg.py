@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .config import Settings
 from .database import CURRENT_SCHEMA_VERSION, check_integrity, initialize
-from .db_adapter import PostgresConnectionPool, redact_dsn
+from .db_adapter import PostgresConnectionPool, pg_apply_schema, pg_verify_schema, redact_dsn
 
 # Dependency-ordered list of all 32 Schema 30 tables so FK inserts succeed cleanly.
 ORDERED_TABLES: tuple[str, ...] = (
@@ -236,12 +236,42 @@ def import_bundle_to_postgres(bundle: dict, target_dsn: str, *, require_tls: boo
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Safe SQLite Schema 30 -> PostgreSQL migration CLI")
+    parser = argparse.ArgumentParser(description="Safe SQLite Schema 31 -> PostgreSQL migration CLI")
     parser.add_argument("--dry-run", action="store_true", help="Validate source SQLite without writing")
     parser.add_argument("--export-json", type=Path, help="Write verified metadata bundle to path")
-    parser.add_argument("--target-dsn", help="Target PostgreSQL DSN for transactional import")
+    parser.add_argument("--target-dsn", help="Target PostgreSQL DSN for schema apply, verify, or import")
     parser.add_argument("--require-tls", action="store_true", help="Require sslmode in target DSN")
+    parser.add_argument(
+        "--apply-schema",
+        action="store_true",
+        help="Idempotently apply Schema 31 DDL + schema_migrations tracking using --target-dsn (migrator role only)",
+    )
+    parser.add_argument(
+        "--verify-schema",
+        action="store_true",
+        help="Read-only verification of PostgreSQL tables and schema_migrations version using --target-dsn",
+    )
     args = parser.parse_args(argv)
+
+    if args.apply_schema or args.verify_schema:
+        dsn = args.target_dsn or Settings().database_url
+        if not dsn:
+            parser.error("--apply-schema / --verify-schema requires --target-dsn or MORPHIX_DATABASE_URL")
+        if args.verify_schema and not args.apply_schema:
+            res = pg_verify_schema(dsn, require_tls=args.require_tls)
+        elif args.dry_run:
+            res = {
+                "dry_run": True,
+                "action": "apply_schema",
+                "target": redact_dsn(dsn),
+                "schema_version": CURRENT_SCHEMA_VERSION,
+            }
+            print(json.dumps(res, indent=2))
+            return 0
+        else:
+            res = pg_apply_schema(dsn, require_tls=args.require_tls)
+        print(json.dumps(res, indent=2))
+        return 0 if res["ok"] else 1
 
     cfg = Settings()
     audit = inspect_sqlite_source(cfg)

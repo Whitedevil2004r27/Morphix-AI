@@ -46,6 +46,9 @@ jobs:
       - name: Run Studio server status regression tests
         run: node --test src/serverStatus.test.mjs
 
+      - name: Run Cloudflare Pages proxy and API client credential unit tests
+        run: node --test scripts/cloudflare_proxy.test.mjs src/api/client.test.mjs
+
       - name: Build production bundle
         env:
           VITE_API_BASE_URL: /api/v1
@@ -180,7 +183,7 @@ jobs:
           "
 
       - name: Run control-plane pytest suite
-        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py -q
+        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py backend/tests/test_private_staging_auth.py -q
 
       - name: Run control-plane services unit tests
         run: pytest -c backend/pyproject.toml backend/tests/test_control_plane_services_unit.py -q
