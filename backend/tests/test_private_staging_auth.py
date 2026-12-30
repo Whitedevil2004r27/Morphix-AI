@@ -366,6 +366,7 @@ def test_neon_pooler_connection_kwargs_omit_statement_timeout_from_startup(monke
     )
     assert captured["min_size"] == 0
     assert captured["max_size"] == 5
+    assert captured["timeout"] == 15.0
     assert captured["max_idle"] == 120.0
     conn_kwargs = captured["kwargs"]
     assert conn_kwargs["connect_timeout"] == 15

@@ -230,6 +230,7 @@ class PostgresConnectionPool:
             conninfo=dsn,
             min_size=min_size,
             max_size=max_size,
+            timeout=float(connect_timeout_seconds),
             max_idle=120.0,
             open=True,
             check=ConnectionPool.check_connection,

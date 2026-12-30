@@ -11,6 +11,8 @@
 //   MORPHIX_BACKEND_ORIGIN       e.g. https://morphix-staging-control-plane.onrender.com
 //   MORPHIX_STAGING_EDGE_SECRET  >= 32-char high-entropy shared secret matching Render
 
+const MAX_PROXY_BODY_BYTES = 65536;
+
 const ALLOWED_FORWARD_HEADERS = [
   "accept",
   "content-type",
@@ -68,6 +70,55 @@ export function validateProxyConfig(env) {
   return { ok: true, backendOrigin: parsed.origin, edgeSecret };
 }
 
+async function readBoundedBody(request, maxBytes) {
+  const cl = request.headers.get("content-length");
+  if (cl !== null) {
+    const trimmed = cl.trim();
+    if (!/^\d{1,10}$/.test(trimmed) || Number(trimmed) > maxBytes) {
+      await request.body?.cancel?.("Content-Length exceeded limit").catch(() => {});
+      return { tooLarge: true, body: undefined };
+    }
+  }
+  if (request.body === null) {
+    return { tooLarge: false, body: undefined };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel("Request body exceeded limit").catch(() => {});
+        return { tooLarge: true, body: undefined };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore if already released/cancelled
+    }
+  }
+  if (total === 0) {
+    return { tooLarge: false, body: undefined };
+  }
+  if (chunks.length === 1) {
+    return { tooLarge: false, body: chunks[0] };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { tooLarge: false, body: merged };
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const cfg = validateProxyConfig(env);
@@ -108,13 +159,21 @@ export async function onRequest(context) {
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  let bodyBuffer;
+  if (hasBody) {
+    const bounded = await readBoundedBody(request, MAX_PROXY_BODY_BYTES);
+    if (bounded.tooLarge) {
+      return jsonError(413, "too_large", "Request exceeds 64 KiB");
+    }
+    bodyBuffer = bounded.body;
+  }
 
   let upstreamResp;
   try {
     upstreamResp = await fetch(upstreamUrl.toString(), {
       method,
       headers,
-      body: hasBody ? request.body : undefined,
+      body: bodyBuffer,
       redirect: "manual",
     });
   } catch {
