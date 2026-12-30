@@ -19,15 +19,25 @@ logger = logging.getLogger("morphix")
 
 
 class RateLimiter:
-    """Thread-safe in-process sliding-window (60 s) rate limiter keyed by bucket + principal."""
+    """Thread-safe bounded in-process sliding-window (60 s) rate limiter."""
 
     backend_name = "memory"
 
-    def __init__(self, window_seconds: float = 60.0):
+    def __init__(self, window_seconds: float = 60.0, *, max_keys: int = 10_000):
         self._window = window_seconds
+        self._max_keys = max(1, int(max_keys))
         self._lock = threading.Lock()
         self._buckets: dict[tuple[str, str], deque[float]] = {}
         self._last_gc = time.monotonic()
+
+    def _evict_locked(self, now_t: float, cutoff: float) -> None:
+        stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+        for k in stale:
+            del self._buckets[k]
+        self._last_gc = now_t
+        while len(self._buckets) >= self._max_keys:
+            oldest_key = next(iter(self._buckets))
+            del self._buckets[oldest_key]
 
     def check(self, bucket: str, principal: str, limit: int) -> tuple[bool, int]:
         """Record an attempt if below `limit`; return `(allowed, retry_after_seconds)`."""
@@ -37,15 +47,20 @@ class RateLimiter:
         cutoff = now_t - self._window
         key = (bucket, principal)
         with self._lock:
-            if now_t - self._last_gc > 300:
+            if now_t - self._last_gc > 60:
                 stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
                 for k in stale:
                     del self._buckets[k]
                 self._last_gc = now_t
             q = self._buckets.get(key)
             if q is None:
+                if len(self._buckets) >= self._max_keys:
+                    self._evict_locked(now_t, cutoff)
                 q = deque()
                 self._buckets[key] = q
+            else:
+                # Refresh insertion order for approximate LRU eviction under pressure.
+                self._buckets[key] = self._buckets.pop(key)
             while q and q[0] <= cutoff:
                 q.popleft()
             if len(q) >= limit:
@@ -160,10 +175,13 @@ def _is_trusted_proxy(peer: str, trusted: list[str]) -> bool:
 
 
 def client_ip(request, cfg) -> str:
-    """Resolve client IP, walking X-Forwarded-For right-to-left only from trusted proxies."""
+    """Resolve client IP, walking all X-Forwarded-For headers right-to-left only from trusted proxies."""
     peer = request.client.host if request.client else "unknown"
     if _is_trusted_proxy(peer, cfg.trusted_proxies):
-        xff = request.headers.get("x-forwarded-for", "")
+        if hasattr(request.headers, "getlist"):
+            xff = ",".join(request.headers.getlist("x-forwarded-for"))
+        else:
+            xff = request.headers.get("x-forwarded-for", "")
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
             for candidate in reversed(parts):

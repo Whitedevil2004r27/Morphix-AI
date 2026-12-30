@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -52,9 +53,19 @@ class Settings(BaseSettings):
     rate_limit_sessions_per_min: int = Field(60, ge=0)
 
     database_url: str | None = None
-    db_pool_min_size: int = Field(1, ge=1, le=20)
+    db_pool_min_size: int = Field(1, ge=0, le=20)
     db_pool_max_size: int = Field(10, ge=1, le=100)
+    db_connect_timeout_seconds: int = Field(15, ge=2, le=60)
     db_statement_timeout_ms: int = Field(10000, ge=1000, le=120000)
+    db_prepare_threshold: int | None = Field(None, ge=0, le=100)
+
+    # API-level private staging authorization (defense-in-depth beyond Cloudflare Access / CORS)
+    staging_auth_mode: Literal["off", "edge_secret", "cloudflare_access", "both"] = "off"
+    staging_edge_secret: str | None = None
+    cf_access_team_domain: str | None = None
+    cf_access_aud: str | None = None
+    cf_access_jwks_json: str | None = None
+    cf_access_allowed_emails: list[str] = []
     storage_backend: Literal["local", "s3"] = "local"
     s3_bucket: str | None = None
     s3_endpoint_url: str | None = None
@@ -107,6 +118,26 @@ class Settings(BaseSettings):
                 raise ValueError("Public profile requires explicit allowed_hosts")
         if self.rate_limit_backend == "redis" and not self.redis_url:
             raise ValueError("rate_limit_backend='redis' requires MORPHIX_REDIS_URL")
+        if self.staging_auth_mode in ("edge_secret", "both"):
+            secret = (self.staging_edge_secret or "").strip()
+            if len(secret) < 32:
+                raise ValueError(
+                    "staging_auth_mode requires MORPHIX_STAGING_EDGE_SECRET (>= 32 characters)"
+                )
+            self.staging_edge_secret = secret
+        if self.staging_auth_mode in ("cloudflare_access", "both"):
+            domain = (self.cf_access_team_domain or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com", domain):
+                raise ValueError(
+                    "staging_auth_mode requires bare MORPHIX_CF_ACCESS_TEAM_DOMAIN (*.cloudflareaccess.com)"
+                )
+            aud = (self.cf_access_aud or "").strip()
+            if not aud:
+                raise ValueError("staging_auth_mode requires MORPHIX_CF_ACCESS_AUD")
+            self.cf_access_team_domain = domain
+            self.cf_access_aud = aud
+        if self.db_pool_min_size > self.db_pool_max_size:
+            raise ValueError("db_pool_min_size cannot exceed db_pool_max_size")
         if self.storage_backend == "s3" and not self.s3_bucket:
             raise ValueError("storage_backend='s3' requires MORPHIX_S3_BUCKET")
         if str(self.storage).startswith(("\\\\", "//")):

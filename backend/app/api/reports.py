@@ -26,13 +26,13 @@ class AbuseReportRequest(Input):
 
 def _optional_owner(request: Request) -> str | None:
     cfg = request.app.state.cfg
-    raw = request.headers.get("x-workspace-key")
-    if not raw and cfg.session_cookie_enabled:
-        raw = request.cookies.get(cfg.session_cookie_name)
-    if not raw:
+    header_key = request.headers.get("x-workspace-key")
+    has_cookie = bool(cfg.session_cookie_enabled and request.cookies.get(cfg.session_cookie_name))
+    if not header_key and not has_cookie:
         return None
     try:
-        return workspace(value=raw, request=request)
+        # Delegate cookie fallback to `workspace()` so cookie-backed requests enforce CSRF.
+        return workspace(value=header_key, request=request)
     except HTTPException:
         return None
 

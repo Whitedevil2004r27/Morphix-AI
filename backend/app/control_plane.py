@@ -2,8 +2,10 @@
 
 Runs cleanly within 512 MB RAM with ZERO OpenCV, PyAV, MediaPipe, ONNX Runtime,
 or NumPy dependencies. Serves anonymous workspace sessions, privacy-minimized
-abuse reports, health checks, and explicitly fails closed (HTTP 503) on all
-AI/media processing routes. Local Windows Studio continues to use `app.main:app`.
+abuse reports, health/liveness checks, optional fail-closed private staging
+authorization (Edge Secret + Cloudflare Access RS256 JWT), and explicitly fails
+closed (HTTP 503) on all AI/media processing routes. Local Windows Studio
+continues to use `app.main:app`.
 """
 
 from __future__ import annotations
@@ -11,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
@@ -26,8 +27,10 @@ from starlette.exceptions import HTTPException
 from .api import reports, session
 from .config import VERSION, Settings
 from .database import db, initialize, uid
+from .db_adapter import close_postgres_pools
 from .services.abuse_service import build_rate_limiter, client_ip
 from .services.metrics_service import OperationalMetrics
+from .services.staging_auth import StagingAuthVerifier
 
 logger = logging.getLogger("morphix.control_plane")
 if not logger.handlers:
@@ -45,6 +48,7 @@ def _failure(request: Request, status: int, message: str, fields=None, headers=N
                     401: "workspace_required",
                     403: "forbidden",
                     404: "not_found",
+                    408: "request_timeout",
                     409: "conflict",
                     413: "too_large",
                     422: "validation",
@@ -61,16 +65,51 @@ def _failure(request: Request, status: int, message: str, fields=None, headers=N
     )
 
 
+def _parse_host_header(host_header: str) -> str | None:
+    """Validate `Host` header syntax (`host[:port]` with port 1..65535) and return lowercase host."""
+    if not host_header or any(ch.isspace() for ch in host_header):
+        return None
+    if host_header.startswith("["):
+        host_part, sep, rest = host_header.partition("]")
+        if not sep:
+            return None
+        host_only = f"{host_part}]"
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isascii() or not rest[1:].isdigit():
+                return None
+            port = int(rest[1:])
+            if not (1 <= port <= 65535):
+                return None
+        return host_only.lower()
+    if ":" in host_header:
+        host_only, _, port_str = host_header.partition(":")
+        if (
+            not host_only
+            or not port_str.isascii()
+            or not port_str.isdigit()
+            or not (1 <= int(port_str) <= 65535)
+        ):
+            return None
+        return host_only.lower()
+    return host_header.lower()
+
+
 def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
     cfg = cfg or Settings()
+    staging_auth = StagingAuthVerifier(cfg)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        initialize(cfg)
-        app.state.rate_limiter = build_rate_limiter(cfg)
+        await asyncio.to_thread(initialize, cfg)
+        if getattr(app.state, "rate_limiter", None) is None:
+            app.state.rate_limiter = build_rate_limiter(cfg)
         app.state.metrics = getattr(app.state, "metrics", OperationalMetrics())
         app.state.draining = False
-        yield
+        try:
+            yield
+        finally:
+            app.state.draining = True
+            close_postgres_pools()
 
     api = FastAPI(
         title="Morphix AI Control Plane API",
@@ -84,6 +123,7 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
     api.state.draining = False
     api.state.rate_limiter = build_rate_limiter(cfg)
     api.state.metrics = OperationalMetrics()
+    api.state.staging_auth = staging_auth
 
     @api.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
@@ -110,6 +150,26 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
             ],
         )
 
+    try:
+        import psycopg  # type: ignore[import-not-found]
+        from psycopg_pool import PoolTimeout  # type: ignore[import-not-found]
+
+        @api.exception_handler(psycopg.errors.IntegrityError)
+        async def pg_integrity_error(request: Request, _exc):
+            return _failure(request, 409, "Resource conflict")
+
+        @api.exception_handler(psycopg.OperationalError)
+        @api.exception_handler(PoolTimeout)
+        async def pg_unavailable_error(request: Request, _exc):
+            return _failure(
+                request,
+                503,
+                "Database temporarily unavailable. Retry shortly.",
+                headers={"Retry-After": "3"},
+            )
+    except ImportError:
+        pass
+
     api.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.origins,
@@ -125,29 +185,23 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
     )
 
     allowed_hosts = {h.lower() for h in cfg.allowed_hosts}
+    loopback_hosts = {"127.0.0.1", "localhost", "[::1]"}
 
-    def _host_allowed(host_header: str) -> bool:
-        if cfg.deployment_profile == "local":
-            return bool(
-                re.fullmatch(
-                    r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?",
-                    host_header,
-                    re.I,
-                )
-            )
-        if not host_header or any(ch.isspace() for ch in host_header):
+    def _host_allowed(host_header: str, *, allow_loopback: bool = False) -> bool:
+        host_only = _parse_host_header(host_header)
+        if host_only is None:
             return False
-        host_only = (
-            host_header.partition("]")[0] + "]"
-            if host_header.startswith("[")
-            else host_header.partition(":")[0]
-        )
-        return host_only.lower() in allowed_hosts
+        if cfg.deployment_profile == "local":
+            return host_only in loopback_hosts
+        if allow_loopback and host_only in loopback_hosts:
+            return True
+        return host_only in allowed_hosts
 
     @api.middleware("http")
     async def guard(request: Request, call_next):
         start = time.monotonic()
         request.state.rid = uid()
+        is_livez = request.url.path == "/api/v1/livez" and request.method in ("GET", "HEAD")
         try:
             try:
                 local = bool(request.client and ip_address(request.client.host).is_loopback)
@@ -161,7 +215,7 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
 
             if (
                 not peer_ok
-                or not _host_allowed(host)
+                or not _host_allowed(host, allow_loopback=(is_livez and local))
                 or any(
                     len(request.headers.getlist(k)) > 1
                     for k in (
@@ -180,7 +234,8 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
             elif api.state.draining and request.method not in ("GET", "HEAD", "OPTIONS"):
                 response = _failure(request, 503, "Service shutting down. Retry shortly.")
             elif (
-                cfg.rate_limit_enabled
+                not is_livez
+                and cfg.rate_limit_enabled
                 and cfg.rate_limit_requests_per_min > 0
                 and request.method != "OPTIONS"
             ):
@@ -205,6 +260,16 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
             else:
                 response = None
 
+            if (
+                response is None
+                and not is_livez
+                and request.method != "OPTIONS"
+                and staging_auth.enabled
+            ):
+                auth_res = await asyncio.to_thread(staging_auth.verify_request, request)
+                if not auth_res.ok:
+                    response = _failure(request, auth_res.status_code, auth_res.message)
+
             if response is not None:
                 pass
             elif (
@@ -216,16 +281,21 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
                 response = _failure(request, 413, "Request exceeds 64 KiB")
             elif request.method in ("POST", "PUT", "PATCH", "DELETE"):
                 data = bytearray()
+                stream_error = None
                 try:
                     async with asyncio.timeout(15):
                         async for chunk in request.stream():
                             if len(data) + len(chunk) > 65536:
-                                return _failure(request, 413, "Request exceeds 64 KiB")
+                                stream_error = _failure(request, 413, "Request exceeds 64 KiB")
+                                break
                             data.extend(chunk)
                 except TimeoutError:
-                    return _failure(request, 408, "Request timed out")
-                request._body = bytes(data)
-                response = await call_next(request)
+                    stream_error = _failure(request, 408, "Request timed out")
+                if stream_error is not None:
+                    response = stream_error
+                else:
+                    request._body = bytes(data)
+                    response = await call_next(request)
             else:
                 response = await call_next(request)
         except Exception as exc:
@@ -254,9 +324,27 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
         response.headers["X-Request-ID"] = request.state.rid
         duration_ms = round((time.monotonic() - start) * 1000, 1)
         api.state.metrics.record_request(response.status_code, duration_ms)
+        if not is_livez or response.status_code >= 400:
+            logger.info(
+                json.dumps(
+                    {
+                        "event": "http_request",
+                        "request_id": request.state.rid,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status": response.status_code,
+                        "duration_ms": duration_ms,
+                    }
+                )
+            )
         return response
 
     system_router = APIRouter(prefix="/api/v1", tags=["System"])
+
+    @system_router.api_route("/livez", methods=["GET", "HEAD"])
+    def livez():
+        """DB-free, secret-free liveness probe for Render/Docker healthchecks."""
+        return {"status": "ok"}
 
     @system_router.get("/health")
     def health(request: Request):
@@ -283,14 +371,13 @@ def create_control_plane_app(cfg: Settings | None = None) -> FastAPI:
             "Use the local Windows Studio for inference.",
         )
 
+    disabled_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
     for prefix in ("/media", "/detections", "/jobs", "/exports", "/system/capabilities"):
-        disabled_router.add_api_route(
-            prefix, _ai_disabled, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
-        )
+        disabled_router.add_api_route(prefix, _ai_disabled, methods=disabled_methods)
         disabled_router.add_api_route(
             f"{prefix}/{{subpath:path}}",
             _ai_disabled,
-            methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            methods=disabled_methods,
         )
 
     api.include_router(system_router)
