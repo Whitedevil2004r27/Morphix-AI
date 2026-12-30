@@ -183,7 +183,7 @@ jobs:
           "
 
       - name: Run control-plane pytest suite
-        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py backend/tests/test_private_staging_auth.py -q
+        run: pytest -c backend/pyproject.toml backend/tests/test_control_plane.py backend/tests/test_private_staging_auth.py backend/tests/test_pg_schema_guard.py -q
 
       - name: Run control-plane services unit tests
         run: pytest -c backend/pyproject.toml backend/tests/test_control_plane_services_unit.py -q
@@ -306,6 +306,49 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Verify PostgreSQL 16 role setup twice as a restricted migrator
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Disposable Unix-socket fixture. No host ports, external network or real credentials.
+          cid=$(docker run -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine)
+          trap 'docker rm -fv "$cid" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q; then break; fi
+            sleep 1
+          done
+          docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q
+          docker cp deploy/neon-init-roles.sql "$cid:/tmp/roles.sql"
+          docker exec -i "$cid" psql -X -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+          CREATE ROLE morphix_migrator LOGIN CREATEROLE NOSUPERUSER NOCREATEDB;
+          CREATE DATABASE role_test OWNER morphix_migrator;
+          SQL
+          docker exec -i "$cid" psql -X -v ON_ERROR_STOP=1 -U morphix_migrator -d role_test <<'SQL'
+          CREATE TABLE public.workspaces (id int);
+          CREATE TABLE public.schema_migrations (version int);
+          SELECT gen_random_uuid() AS app_password \gset
+          \i /tmp/roles.sql
+          SELECT gen_random_uuid() AS app_password \gset
+          \i /tmp/roles.sql
+          CREATE TABLE public.future_probe (id serial);
+          DO $check$
+          BEGIN
+              IF NOT EXISTS (
+                  SELECT 1 FROM pg_roles WHERE rolname = 'morphix_app' AND rolcanlogin
+                    AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit OR rolreplication OR rolbypassrls)
+              ) OR NOT has_table_privilege('morphix_app', 'public.workspaces', 'INSERT')
+                OR NOT has_table_privilege('morphix_app', 'public.schema_migrations', 'SELECT')
+                OR has_table_privilege('morphix_app', 'public.schema_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')
+                OR has_schema_privilege('morphix_app', 'public', 'CREATE')
+                OR has_table_privilege('morphix_app', 'public.future_probe', 'SELECT,INSERT')
+                OR has_sequence_privilege('morphix_app', 'public.future_probe_id_seq', 'USAGE,UPDATE')
+              THEN RAISE EXCEPTION 'Unexpected runtime privileges';
+              END IF;
+          END;
+          $check$;
+          \echo PG16_ROLE_REPLAY_OK
+          SQL
 
       - name: Run multi-instance PostgreSQL 16 (TLS) + Valkey integration suite
         run: python scripts/run_control_plane_services_test.py --run-id "${{ github.run_id }}-${{ github.run_attempt }}" --session-limit 3

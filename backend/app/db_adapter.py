@@ -17,6 +17,46 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
+# Shared dependency order for SQLite exports and PostgreSQL schema checks.
+ORDERED_TABLES: tuple[str, ...] = (
+    "workspaces",
+    "workspace_suspensions",
+    "workspace_retention",
+    "media",
+    "reference_photographs",
+    "reference_analyses",
+    "reference_choices",
+    "projects",
+    "transformation_configs",
+    "export_configs",
+    "consent_records",
+    "detection_jobs",
+    "detection_details",
+    "detection_events",
+    "detection_clocks",
+    "face_tracks",
+    "face_track_frames",
+    "source_frames",
+    "face_assignments",
+    "assignment_sources",
+    "jobs",
+    "job_events",
+    "generation_jobs",
+    "generation_inputs",
+    "generation_events",
+    "generation_grants",
+    "exports",
+    "export_events",
+    "export_grants",
+    "worker_leases",
+    "worker_lease_fences",
+    "published_outputs",
+    "abuse_reports",
+    "abuse_report_actions",
+)
+
+# Tables whose PostgreSQL schema omits legacy Phase 2.1 tables (`jobs`, `job_events`).
+PG_TABLES: tuple[str, ...] = tuple(t for t in ORDERED_TABLES if t not in ("jobs", "job_events"))
 
 def detect_dialect(database_url: str | None) -> str:
     if not database_url:
@@ -305,6 +345,36 @@ def close_postgres_pools() -> None:
         _POOLS.clear()
 
 
+def _schema_status(conn: PostgresCompatConn) -> dict:
+    """Check the application table manifest and the latest recorded version."""
+    from .database import CURRENT_SCHEMA_VERSION
+
+    tables = {
+        row["table_name"]
+        for row in conn.execute(
+            """SELECT table_name FROM information_schema.tables
+               WHERE table_schema='public' AND table_type='BASE TABLE'"""
+        ).fetchall()
+    }
+    missing = sorted(set(PG_TABLES) - tables)
+    has_migrations = "schema_migrations" in tables
+    versions = []
+    if has_migrations:
+        versions = [
+            int(row["version"])
+            for row in conn.execute(
+                "SELECT version FROM public.schema_migrations ORDER BY version ASC"
+            ).fetchall()
+        ]
+    return {
+        "ok": not missing and max(versions, default=None) == CURRENT_SCHEMA_VERSION,
+        "table_count": len(tables),
+        "missing_tables": missing,
+        "has_schema_migrations": has_migrations,
+        "applied_versions": versions,
+    }
+
+
 def pg_apply_schema(target_dsn: str, *, require_tls: bool = False, note: str = "") -> dict:
     """Apply PostgreSQL Schema 31 DDL idempotently and record version in `schema_migrations`.
 
@@ -327,40 +397,28 @@ def pg_apply_schema(target_dsn: str, *, require_tls: bool = False, note: str = "
         with pool.connection(write=True) as conn:
             conn._conn.execute(ddl)
             conn.execute(
-                """CREATE TABLE IF NOT EXISTS schema_migrations (
+                """CREATE TABLE IF NOT EXISTS public.schema_migrations (
                        version INTEGER PRIMARY KEY,
                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                        note TEXT NOT NULL DEFAULT ''
                    )"""
             )
             conn.execute(
-                """INSERT INTO schema_migrations (version, note)
+                """INSERT INTO public.schema_migrations (version, note)
                    VALUES (?, ?)
                    ON CONFLICT (version) DO NOTHING""",
                 (CURRENT_SCHEMA_VERSION, note or "schema_31_baseline"),
             )
-            tables = [
-                r["table_name"]
-                for r in conn.execute(
-                    """SELECT table_name FROM information_schema.tables
-                       WHERE table_schema='public' AND table_type='BASE TABLE'
-                       ORDER BY table_name"""
-                ).fetchall()
-            ]
-            versions = [
-                int(r["version"])
-                for r in conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version ASC"
-                ).fetchall()
-            ]
+            status = _schema_status(conn)
+            if not status["ok"]:
+                # Raise before leaving the write context so DDL and ledger roll back together.
+                raise RuntimeError("PostgreSQL schema validation failed during apply")
     finally:
         pool.close()
     return {
-        "ok": len(tables) >= 32 and CURRENT_SCHEMA_VERSION in versions,
+        **status,
         "target": redact_dsn(target_dsn),
         "schema_version": CURRENT_SCHEMA_VERSION,
-        "applied_versions": versions,
-        "table_count": len(tables),
     }
 
 
@@ -377,32 +435,13 @@ def pg_verify_schema(target_dsn: str, *, require_tls: bool = False) -> dict:
     )
     try:
         with pool.connection(write=False) as conn:
-            tables = [
-                r["table_name"]
-                for r in conn.execute(
-                    """SELECT table_name FROM information_schema.tables
-                       WHERE table_schema='public' AND table_type='BASE TABLE'
-                       ORDER BY table_name"""
-                ).fetchall()
-            ]
-            has_migrations = "schema_migrations" in tables
-            versions: list[int] = []
-            if has_migrations:
-                versions = [
-                    int(r["version"])
-                    for r in conn.execute(
-                        "SELECT version FROM schema_migrations ORDER BY version ASC"
-                    ).fetchall()
-                ]
+            status = _schema_status(conn)
     finally:
         pool.close()
     return {
-        "ok": len(tables) >= 32 and (not has_migrations or CURRENT_SCHEMA_VERSION in versions),
+        **status,
         "target": redact_dsn(target_dsn),
         "expected_schema_version": CURRENT_SCHEMA_VERSION,
-        "has_schema_migrations": has_migrations,
-        "applied_versions": versions,
-        "table_count": len(tables),
     }
 
 
