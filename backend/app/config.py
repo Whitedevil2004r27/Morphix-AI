@@ -134,6 +134,14 @@ class Settings(BaseSettings):
             aud = (self.cf_access_aud or "").strip()
             if not aud:
                 raise ValueError("staging_auth_mode requires MORPHIX_CF_ACCESS_AUD")
+            emails = [email.strip().lower() for email in self.cf_access_allowed_emails]
+            if not emails or any(
+                not re.fullmatch(r"[^@\s*]+@[^@\s*]+", email) for email in emails
+            ):
+                raise ValueError(
+                    "MORPHIX_CF_ACCESS_ALLOWED_EMAILS requires explicit email addresses"
+                )
+            self.cf_access_allowed_emails = list(dict.fromkeys(emails))
             self.cf_access_team_domain = domain
             self.cf_access_aud = aud
         if self.db_pool_min_size > self.db_pool_max_size:
