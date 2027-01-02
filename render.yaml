@@ -58,6 +58,8 @@ services:
       - key: MORPHIX_RATE_LIMIT_SESSIONS_PER_MIN
         value: "15"
       # Neon PostgreSQL serverless-friendly pool settings (allows 5-min auto-suspend)
+      - key: MORPHIX_REQUIRE_POSTGRES
+        value: "true"
       - key: MORPHIX_DB_POOL_MIN_SIZE
         value: "0"
       - key: MORPHIX_DB_POOL_MAX_SIZE

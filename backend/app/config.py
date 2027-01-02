@@ -14,9 +14,35 @@ BASE = Path(__file__).resolve().parents[1]
 LOCAL = Path(os.getenv("LOCALAPPDATA", str(Path.home() / ".local/share")))
 
 
+def _valid_staging_postgres_url(value: str | None) -> bool:
+    """Check the private staging connection contract without opening a socket."""
+    if not value or not value.startswith(("postgresql://", "postgres://")):
+        return False
+    if any(c.isspace() or ord(c) < 32 for c in value) or "#" in value:
+        return False
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        return False
+    # Keep the role, host and database in the URI authority/path. In particular,
+    # do not allow query parameters to override them or repeat TLS options.
+    options = url.query.split("&")
+    required = {"sslmode=verify-full", "sslrootcert=system"}
+    return (
+        url.username == "morphix_app"
+        and url.netloc.count("@") == 1
+        and port != 0
+        and re.fullmatch(r"[a-z0-9-]+-pooler(?:\.[a-z0-9-]+)+", url.hostname or "") is not None
+        and re.fullmatch(r"/[A-Za-z0-9_.-]+", url.path) is not None
+        and len(options) == len(set(options))
+        and required <= set(options) <= required | {"channel_binding=require"}
+    )
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=BASE / ".env", env_prefix="MORPHIX_", extra="ignore"
+        env_file=BASE / ".env", env_prefix="MORPHIX_", extra="ignore", hide_input_in_errors=True
     )
     deployment_profile: Literal["local", "public"] = "local"
     storage: Path = LOCAL / "MorphixAI" / "storage"
@@ -52,7 +78,9 @@ class Settings(BaseSettings):
     rate_limit_jobs_per_min: int = Field(60, ge=0)
     rate_limit_sessions_per_min: int = Field(60, ge=0)
 
-    database_url: str | None = None
+    # Opt in only on the hosted Neon runtime. Studio and migration tools stay independent.
+    require_postgres: bool = False
+    database_url: str | None = Field(default=None, repr=False)
     db_pool_min_size: int = Field(1, ge=0, le=20)
     db_pool_max_size: int = Field(10, ge=1, le=100)
     db_connect_timeout_seconds: int = Field(15, ge=2, le=60)
@@ -144,6 +172,11 @@ class Settings(BaseSettings):
             self.cf_access_allowed_emails = list(dict.fromkeys(emails))
             self.cf_access_team_domain = domain
             self.cf_access_aud = aud
+        if self.require_postgres and not _valid_staging_postgres_url(self.database_url):
+            raise ValueError(
+                "MORPHIX_REQUIRE_POSTGRES requires a pooled MORPHIX_DATABASE_URL "
+                "for morphix_app with a database name, sslmode=verify-full and sslrootcert=system"
+            )
         if self.db_pool_min_size > self.db_pool_max_size:
             raise ValueError("db_pool_min_size cannot exceed db_pool_max_size")
         if self.storage_backend == "s3" and not self.s3_bucket:
