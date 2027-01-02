@@ -18,48 +18,14 @@ from pathlib import Path
 
 from .config import Settings
 from .database import CURRENT_SCHEMA_VERSION, check_integrity, initialize
-from .db_adapter import PostgresConnectionPool, pg_apply_schema, pg_verify_schema, redact_dsn
-
-# Dependency-ordered list of all 32 Schema 30 tables so FK inserts succeed cleanly.
-ORDERED_TABLES: tuple[str, ...] = (
-    "workspaces",
-    "workspace_suspensions",
-    "workspace_retention",
-    "media",
-    "reference_photographs",
-    "reference_analyses",
-    "reference_choices",
-    "projects",
-    "transformation_configs",
-    "export_configs",
-    "consent_records",
-    "detection_jobs",
-    "detection_details",
-    "detection_events",
-    "detection_clocks",
-    "face_tracks",
-    "face_track_frames",
-    "source_frames",
-    "face_assignments",
-    "assignment_sources",
-    "jobs",
-    "job_events",
-    "generation_jobs",
-    "generation_inputs",
-    "generation_events",
-    "generation_grants",
-    "exports",
-    "export_events",
-    "export_grants",
-    "worker_leases",
-    "worker_lease_fences",
-    "published_outputs",
-    "abuse_reports",
-    "abuse_report_actions",
+from .db_adapter import (
+    ORDERED_TABLES,
+    PG_TABLES,
+    PostgresConnectionPool,
+    pg_apply_schema,
+    pg_verify_schema,
+    redact_dsn,
 )
-
-# Tables whose PostgreSQL schema omits legacy Phase 2.1 tables (`jobs`, `job_events`).
-PG_TABLES: tuple[str, ...] = tuple(t for t in ORDERED_TABLES if t not in ("jobs", "job_events"))
 
 _JSON_COLUMNS: dict[str, set[str]] = {
     "transformation_configs": {"settings"},
@@ -241,12 +207,13 @@ def main(argv=None) -> int:
     parser.add_argument("--export-json", type=Path, help="Write verified metadata bundle to path")
     parser.add_argument("--target-dsn", help="Target PostgreSQL DSN for schema apply, verify, or import")
     parser.add_argument("--require-tls", action="store_true", help="Require sslmode in target DSN")
-    parser.add_argument(
+    schema_action = parser.add_mutually_exclusive_group()
+    schema_action.add_argument(
         "--apply-schema",
         action="store_true",
         help="Idempotently apply Schema 31 DDL + schema_migrations tracking using --target-dsn (migrator role only)",
     )
-    parser.add_argument(
+    schema_action.add_argument(
         "--verify-schema",
         action="store_true",
         help="Read-only verification of PostgreSQL tables and schema_migrations version using --target-dsn",
@@ -257,7 +224,7 @@ def main(argv=None) -> int:
         dsn = args.target_dsn or Settings().database_url
         if not dsn:
             parser.error("--apply-schema / --verify-schema requires --target-dsn or MORPHIX_DATABASE_URL")
-        if args.verify_schema and not args.apply_schema:
+        if args.verify_schema:
             res = pg_verify_schema(dsn, require_tls=args.require_tls)
         elif args.dry_run:
             res = {
