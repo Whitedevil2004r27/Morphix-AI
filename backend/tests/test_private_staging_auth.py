@@ -6,7 +6,11 @@ import base64
 import json
 import sys
 import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -77,6 +81,71 @@ def _base_public_kwargs(tmp_path, **overrides) -> dict:
     }
     kw.update(overrides)
     return kw
+
+
+class TestHostedPostgresSettings(unittest.TestCase):
+    url = (
+        "postgresql://morphix_app@ep-demo-pooler.invalid/staging"
+        "?sslmode=verify-full&sslrootcert=system"
+    )
+
+    def setUp(self):
+        super().setUp()
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.storage = Path(root.name) / "storage"
+        # Isolate these tests from workstation credentials and local .env files.
+        env = patch.dict("os.environ", {"MORPHIX_REQUIRE_POSTGRES": "true"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def settings(self, **kwargs):
+        return Settings(_env_file=None, storage=self.storage, **kwargs)
+
+    def test_no_sqlite_fallback(self):
+        with self.assertRaisesRegex(ValueError, "MORPHIX_DATABASE_URL"):
+            self.settings()
+        for value in ("", "  ", "sqlite:///scratch.db", " " + self.url):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "MORPHIX_DATABASE_URL"):
+                self.settings(database_url=value)
+        self.assertFalse(self.storage.exists())
+
+    def test_enforce_role_pooler_database_and_tls(self):
+        for value in (
+            self.url.replace("morphix_app", "neondb_owner"),
+            self.url.replace("-pooler", ""),
+            self.url.replace("/staging", "/"),
+            self.url.replace("verify-full", "require"),
+            self.url.split("&")[0],
+            self.url + "&sslmode=require",
+            self.url + "&user=neondb_owner",
+            self.url + "&host=other.invalid",
+            self.url.replace(".invalid/", ".invalid:bad/"),
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "MORPHIX_DATABASE_URL"):
+                self.settings(database_url=value)
+
+    def test_staging_url_from_environment(self):
+        for value in (self.url, self.url + "&channel_binding=require"):
+            with patch.dict("os.environ", {"MORPHIX_DATABASE_URL": value}):
+                cfg = self.settings()
+                self.assertTrue(cfg.require_postgres)
+                self.assertEqual(cfg.database_url, value)
+
+    def test_local_and_migration_defaults(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(self.settings().require_postgres)
+            self.assertIsNone(self.settings().database_url)
+            direct = self.url.replace("-pooler", "").replace("morphix_app", "neondb_owner")
+            self.assertEqual(self.settings(database_url=direct).database_url, direct)
+
+    def test_invalid_url_is_not_printed(self):
+        marker = "SYNTHETIC_MARKER"
+        value = self.url.replace("morphix_app@", f"neondb_owner:{marker}@")
+        with self.assertRaisesRegex(ValueError, "MORPHIX_DATABASE_URL") as caught:
+            self.settings(database_url=value)
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertNotIn(marker, repr(self.settings(database_url=value, require_postgres=False)))
 
 
 def test_staging_auth_config_fails_closed(tmp_path):
