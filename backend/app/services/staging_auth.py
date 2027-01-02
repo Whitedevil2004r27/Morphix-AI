@@ -209,8 +209,9 @@ class StagingAuthVerifier:
         if not any(isinstance(a, str) and hmac.compare_digest(a, self._aud) for a in aud_list):
             return StagingAuthResult(False, 401, "Invalid Cloudflare Access token audience.")
 
-        email = str(claims.get("email") or "").strip().lower()
-        if self._allowed_emails and email not in self._allowed_emails:
+        raw_email = claims.get("email")
+        email = raw_email.strip().lower() if isinstance(raw_email, str) else ""
+        if not email or email not in self._allowed_emails:
             return StagingAuthResult(False, 403, "Authenticated identity is not authorized for this staging environment.")
 
         subject = str(claims.get("sub") or email or "")

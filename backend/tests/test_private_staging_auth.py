@@ -113,6 +113,71 @@ def test_staging_auth_config_fails_closed(tmp_path):
         Settings(**_base_public_kwargs(tmp_path, db_pool_min_size=6, db_pool_max_size=5))
 
 
+@pytest.mark.parametrize("mode", ["cloudflare_access", "both"])
+def test_access_requires_explicit_emails(tmp_path, monkeypatch, mode):
+    monkeypatch.delenv("MORPHIX_CF_ACCESS_ALLOWED_EMAILS", raising=False)
+    kwargs = _base_public_kwargs(
+        tmp_path,
+        _env_file=None,
+        staging_auth_mode=mode,
+        staging_edge_secret=TEST_EDGE_SECRET,
+        cf_access_team_domain=TEST_TEAM,
+        cf_access_aud=TEST_AUD,
+    )
+    with pytest.raises(ValueError, match="MORPHIX_CF_ACCESS_ALLOWED_EMAILS"):
+        Settings(**kwargs)
+    for invalid in ([], [" "], ["*"], ["*@example.org"], ["invalid"], ["owner@example.org", ""]):
+        with pytest.raises(ValueError, match="MORPHIX_CF_ACCESS_ALLOWED_EMAILS"):
+            Settings(**kwargs, cf_access_allowed_emails=invalid)
+
+    monkeypatch.setenv(
+        "MORPHIX_CF_ACCESS_ALLOWED_EMAILS", '[" Owner@Example.ORG ", "owner@example.org"]'
+    )
+    assert Settings(**kwargs).cf_access_allowed_emails == ["owner@example.org"]
+
+
+@pytest.mark.parametrize("mode", ["cloudflare_access", "both"])
+def test_access_checks_identity_even_with_empty_runtime_list(tmp_path, mode):
+    priv, jwks = _make_rsa_jwk_pair()
+    cfg = Settings(
+        **_base_public_kwargs(
+            tmp_path,
+            _env_file=None,
+            staging_auth_mode=mode,
+            staging_edge_secret=TEST_EDGE_SECRET,
+            cf_access_team_domain=TEST_TEAM,
+            cf_access_aud=TEST_AUD,
+            cf_access_jwks_json=jwks,
+            cf_access_allowed_emails=["owner@example.org"],
+        )
+    )
+
+    def headers(**identity):
+        claims = {
+            "iss": f"https://{TEST_TEAM}",
+            "aud": [TEST_AUD],
+            "exp": int(time.time()) + 300,
+            "sub": "test-user",
+            **identity,
+        }
+        return {
+            "X-Morphix-Edge-Secret": TEST_EDGE_SECRET,
+            "Cf-Access-Jwt-Assertion": _sign_rs256_jwt(priv, claims),
+        }
+
+    path = "/api/v1/health"
+    with TestClient(create_control_plane_app(cfg)) as client:
+        assert client.get(path, headers=headers(email="OWNER@example.org")).status_code == 200
+        assert client.get(path, headers=headers()).status_code == 403
+        for invalid in (None, " ", ["owner@example.org"], "other@example.org"):
+            assert client.get(path, headers=headers(email=invalid)).status_code == 403
+
+    # Even an unvalidated settings copy must never turn the identity check off.
+    empty = cfg.model_copy(update={"cf_access_allowed_emails": []})
+    with TestClient(create_control_plane_app(empty)) as client:
+        assert client.get(path, headers=headers(email="owner@example.org")).status_code == 403
+
+
 def test_edge_secret_blocks_direct_origin_bypass_and_allows_livez(tmp_path):
     loaded_before = {m for m in HEAVY_MODULES if m in sys.modules}
     cfg = Settings(
